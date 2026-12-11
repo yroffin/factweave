@@ -1,0 +1,24 @@
+services:
+  core:
+    build: .
+    ports:
+      - "127.0.0.1:9000:9000"   # UI (http://localhost:9000), localhost only
+    volumes:
+      - ./projects:/data/projects   # core is the ONLY service writing here
+    environment:
+      PROJECTS_DIR: /data/projects
+      INGEST_URL: http://ingest:5001
+    depends_on:
+      - ingest
+    restart: unless-stopped
+
+  ingest:
+    # Official docling-serve image (MIT). CPU variant; CUDA variants exist
+    # (docling-serve-cu128 / -cu130). Pinned version: upgrade deliberately.
+    image: quay.io/docling-project/docling-serve-cpu:v1.42.0
+    ports:
+      - "127.0.0.1:5001:5001"   # localhost only: lets core run outside Docker, and gives /docs
+    # The standard models (layout, tableformer, OCR) are baked into the image at
+    # DOCLING_SERVE_ARTIFACTS_PATH: no download at runtime and no volume needed.
+    # Never bind-mount over that path, it would hide the models.
+    restart: unless-stopped

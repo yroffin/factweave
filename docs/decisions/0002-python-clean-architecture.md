@@ -9,7 +9,7 @@ tool handler, a raw SQL query, a script) and couple business rules to frameworks
 Python enforces no boundary between modules: anything can import anything. The code
 becomes hard to test and each iteration breaks the previous one.
 
-A rule written only in AGENT.md is not enough: agents forget it, and a human reviewer
+A rule written only in AGENTS.md is not enough: agents forget it, and a human reviewer
 misses a single stray import. The boundaries must be checked by tools that fail the
 build, so that a violation is caught the moment it is written, by the agent itself.
 
@@ -54,9 +54,7 @@ Each rule is backed by an automated check. Together they form the quality gate.
 | Full typing, no implicit `Any`               | `mypy --strict`, ruff `ANN`                                  |
 | Use cases testable without frameworks        | application tests use in-memory fakes of the ports, no I/O   |
 
-- import-linter contracts live in pyproject.toml. A new top-level module under
-  `factweave` must be added to the contracts in the same commit; the architecture test
-  fails until it is.
+- import-linter contracts live in pyproject.toml.
 - The architecture tests live in `tests/architecture/` and parse source files with
   `ast` (no import of the code under test), so they run in milliseconds.
 - The gate is `ruff check`, `ruff format --check`, `mypy`, `lint-imports`, `pytest`.
@@ -85,6 +83,6 @@ Each rule is backed by an automated check. Together they form the quality gate.
 - Limits: tools check imports and types, not intent. A business rule written inside
   an adapter with no forbidden import passes the gate; review remains needed for
   "thin infrastructure" and "no dict as a business object".
-- Rejected alternatives: rules in AGENT.md only (not verified); a single flat package
+- Rejected alternatives: rules in AGENTS.md only (not verified); a single flat package
   (no boundary at all); a separate distribution per layer (heavy packaging for one
   app, same result as import-linter).

@@ -5,13 +5,12 @@ description = "Turn documents (first use case: French public tenders) into sourc
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi",
     "nicegui",
-    "mcp",
     "httpx",
     "pydantic",
     "pydantic-settings",
     "pyyaml",
-    "grafeo",            # check the exact PyPI name and pin a version before increment 9
 ]
 
 [dependency-groups]
@@ -51,7 +50,7 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 # ---------------------------------------------------------------- import-linter
-# ADR 0002. Add every new feature module to these contracts.
+# ADR 0002. Contracts cover whole layers: a new feature needs no change here.
 
 [tool.importlinter]
 root_package = "factweave"
@@ -74,7 +73,8 @@ forbidden_modules = [
     "fastapi", "starlette", "nicegui", "mcp", "pydantic", "pydantic_settings",
     "yaml", "httpx", "grafeo",
 ]
-# sqlite3 is stdlib and not tracked by import-linter: forbidden by ADR 0002 and review.
+# Stdlib I/O modules (sqlite3, urllib, http, socket, subprocess) are not tracked by
+# import-linter: tests/architecture/ forbids them in the domain (ADR 0002).
 
 [[tool.importlinter.contracts]]
 name = "Application uses ports, not frameworks"

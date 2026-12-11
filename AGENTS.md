@@ -13,9 +13,17 @@ Copilot...). CLAUDE.md only imports it.
 - Every acceptance criterion gives at least one test.
 
 ## After coding
-- Update docs/specs/ to reflect the actual behaviour, in the same commit.
+- Update docs/specs/ to reflect the actual behaviour, together with the code, so both
+  land in the same commit.
 - Specs describe what the system does, not its history.
 - New technical decision -> new ADR in docs/decisions/.
+- When dependencies change in pyproject.toml, run `uv lock` and regenerate
+  requirements.txt with the command written at its top. Never edit it by hand.
+
+## Git
+- Never commit, push, create or switch branches, open a PR, or rewrite history: I do
+  it. Leave changes in the working tree and tell me what is ready to commit.
+- Read-only git commands (status, diff, log) are fine.
 
 ## Product rules (ADR 0001)
 - Everything in the codebase is in English: code, identifiers, tables, MCP tools and
@@ -67,17 +75,27 @@ Copilot...). CLAUDE.md only imports it.
 - Use an environment variable and add its name to .env.example with the value
   CHANGE_ME.
 - If you need a real value to test, ask me for it and do not write it anywhere.
+- Never bypass the gitleaks pre-commit hook (`--no-verify`, disabling it). A false
+  positive goes into the allowlist of `.gitleaks.toml`, never a whole file.
+- Read settings from environment variables only. When a required variable is missing,
+  the app stops at startup with a message naming it; never a default holding a real
+  secret.
 
 ### Python (ADR 0002)
 - Full typing, the code must pass `mypy --strict`.
-- Domain: dataclasses and Protocol only, no import of fastapi, nicegui, mcp,
-  sqlalchemy, pydantic, yaml, sqlite3 or any HTTP client.
+- Domain: dataclasses and Protocol only. No framework or library import (fastapi,
+  starlette, nicegui, mcp, pydantic, yaml, httpx, grafeo) and no stdlib I/O module
+  (sqlite3, urllib, http, socket, subprocess). The import-linter contracts and the
+  architecture tests hold the exact lists.
 - Pydantic only in infrastructure/ (API and MCP inputs/outputs, profile validation,
   config).
 - No dict as a business object: create a named type.
 - A use case receives its dependencies through its constructor.
-- New feature: add it to the import-linter contracts in pyproject.toml.
-- Before handing back: ruff, mypy, lint-imports and pytest pass.
+- New code goes into one of the three layers: the import-linter contracts cover whole
+  layers, so a new feature needs no contract change. Never add a top-level module
+  under `factweave` (the architecture tests refuse it).
+- Before handing back: `ruff check`, `ruff format --check`, `mypy`, `lint-imports` and
+  `pytest` pass.
 
 ## Known pitfalls
 - The mounted MCP app does not run its own lifespan: enter

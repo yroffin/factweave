@@ -18,19 +18,20 @@ password, webhook secrets, cloud credentials.
 
 Secrets are only provided at runtime:
 - locally: a `.env` file, listed in `.gitignore`;
-- in CI: protected and masked variables of the CI platform;
-- in deployment: the platform's secrets (Kubernetes Secret, or a secret encrypted
+- in CI (when CI exists): protected and masked variables of the CI platform;
+- in k8s deployment: the platform's secrets (Kubernetes Secret, or a secret encrypted
   with SOPS / External Secrets if the manifest must be versioned).
 
-The repository only contains a `.env.example` listing the variable names, with
-explicit dummy values (`CHANGE_ME`).
+The repository only contains a `.env.example` listing every variable name. Secrets get
+the explicit dummy value `CHANGE_ME`; non-secret variables may show their default.
 
 ## Enforcement
 - `.gitignore` contains at least: `.env`, `.env.*` (except `.env.example`), `*.pem`,
   `*.key`, `secrets/`.
 - A pre-commit hook runs a secret scanner (gitleaks) and blocks the commit when it
   finds something.
-- CI runs the same scan on every merge request; a failure blocks the merge.
+- When CI exists, it runs the same scan on every merge request; a failure blocks the
+  merge. Until then, the pre-commit hook is the only automated check.
 - The code reads secrets from environment variables only, and fails at startup with
   a clear message when a required variable is missing (never a default value holding
   a real secret).

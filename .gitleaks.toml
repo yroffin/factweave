@@ -1,0 +1,15 @@
+# gitleaks configuration (ADR 0003).
+# Keeps the default rules and only allowlists known false positives.
+# Never allowlist a whole file that may hold real values (e.g. .env.example): allowlist the
+# placeholder value instead, so a real secret pasted there is still caught.
+
+title = "factweave"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known false positives"
+# Explicit dummy value used in .env.example, docs and tests.
+regexes = ['''CHANGE_ME''']
+stopwords = ["CHANGE_ME"]

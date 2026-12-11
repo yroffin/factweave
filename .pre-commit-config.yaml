@@ -1,0 +1,28 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.0   # mets la dernière version
+    hooks:
+      - id: ruff
+      - id: ruff-format
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.21.0  # mets la dernière version
+    hooks:
+      - id: gitleaks
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        entry: .venv/bin/mypy  # fichiers : [tool.mypy] files dans pyproject.toml
+        language: system
+        pass_filenames: false
+      - id: import-linter
+        name: import-linter
+        entry: .venv/bin/lint-imports
+        language: system
+        pass_filenames: false
+      - id: pytest
+        name: pytest
+        entry: .venv/bin/pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true

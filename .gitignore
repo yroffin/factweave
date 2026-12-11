@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Secrets (ADR 0003)
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/

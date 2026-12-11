@@ -152,7 +152,9 @@ typing-inspection==0.4.5
     #   pydantic
     #   pydantic-settings
 uvicorn==0.56.0
-    # via nicegui
+    # via
+    #   factweave
+    #   nicegui
 uvloop==0.24.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
     # via uvicorn
 watchfiles==1.3.0

@@ -1,6 +1,38 @@
 # factweave
 Simple fact analysis system
 
+## Run locally
+
+Requirements: [uv](https://docs.astral.sh/uv/) and Docker (compose).
+
+### Everything in Docker
+
+```sh
+docker compose up --build
+```
+
+The UI answers on http://localhost:9000; projects are stored in `./projects`.
+`docker compose down` stops both services.
+
+### core on the host, for development
+
+```sh
+uv sync                                  # creates .venv with every dependency
+cp .env.example .env                     # optional: defaults are fine
+docker compose up -d ingest              # docling-serve on http://localhost:5001
+uv run uvicorn factweave.main:build_app --factory --reload --port 9000
+```
+
+`--reload` restarts core when a file under `src/` changes.
+
+### Quality gate and hooks
+
+```sh
+uv run ruff check && uv run ruff format --check && uv run mypy \
+  && uv run lint-imports && uv run pytest
+pre-commit install                       # once, after uv sync: runs gitleaks and the gate on commit
+```
+
 ## Structure
 
 ```
@@ -10,6 +42,9 @@ pyproject.toml         <- dependencies and tool config (ruff, mypy, import-linte
 uv.lock                <- locked versions
 requirements.txt       <- generated from uv.lock, used by the Dockerfile; never edit by hand
 docker-compose.yml     <- services `core` and `ingest`
+Dockerfile             <- image of `core` (pip install -r requirements.txt)
+src/factweave/         <- domain, application, infrastructure, main.py (ADR 0002)
+tests/                 <- one folder per layer, plus architecture/
 .env.example           <- every environment variable, with defaults or CHANGE_ME
 docs/
   specs/               <- current truth, one spec per domain

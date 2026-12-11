@@ -1,0 +1,14 @@
+"""Settings read from environment variables (spec: docs/specs/configuration.md)."""
+
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Configuration of core. Every variable is listed in .env.example."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    projects_dir: Path = Path("./projects")
+    ingest_url: str = "http://localhost:5001"

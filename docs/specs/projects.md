@@ -19,6 +19,8 @@ per project (ADR 0001); nothing is shared between projects.
 ## List projects
 - Returns the names of the sub-folders of `PROJECTS_DIR`, sorted alphabetically.
 - Files directly under `PROJECTS_DIR` (not folders) are ignored.
+- Sub-folders whose name is not a valid project name (e.g. `Notes`, `.cache`) are
+  ignored.
 - If `PROJECTS_DIR` does not exist, it is created and the list is empty.
 
 ## Create a project

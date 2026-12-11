@@ -9,7 +9,8 @@ over MCP (ADR 0001).
   It is not started as a separate server.
 - The FastAPI app has a lifespan; NiceGUI is attached after the app and its lifespan
   are created.
-- The UI listens on port 9000 (http://localhost:9000 with docker compose).
+- `core` runs with uvicorn (`factweave.main:build_app`, factory mode) and listens on
+  port 9000 (http://localhost:9000 with docker compose).
 - All UI text is in English.
 
 ## Layout
@@ -20,15 +21,17 @@ Every page shares:
 ## Home page (`/`)
 
 ### Project list
+- Under the title `Projects`.
 - Shows the projects found in `PROJECTS_DIR`: one entry per sub-folder, sorted
   alphabetically by name.
 - When there is no project, shows the message `No project yet.`.
 
 ### Create a project
-- A text field `Project name` and a `Create` button.
+- A text field `Project name` and a `Create` button. Pressing Enter in the field
+  submits too.
 - On submit with a valid name, the project is created (see projects.md): the list
-  is refreshed and shows the new project, the field is cleared and a notification
-  `Project <name> created` is shown.
+  is refreshed and shows the new project, the field is cleared, its error removed,
+  and a notification `Project <name> created` is shown.
 - A valid name contains only lowercase letters, digits and `-`, and is not empty.
 - On an invalid name, nothing is created and the field shows the error
   `Use only lowercase letters, digits and -`.

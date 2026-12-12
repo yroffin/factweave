@@ -280,3 +280,14 @@ def test_restart_refuses_a_document_importing_or_unknown(store: SqliteDocumentSt
         store.restart(DEMO, document.id)
     with pytest.raises(DocumentNotFoundError):
         store.restart(DEMO, document.id + 1)
+
+
+def test_docling_json_and_its_size_in_utf8_bytes(store: SqliteDocumentStore) -> None:
+    assert store.docling_json(DEMO, 1) is None  # no database yet
+    assert store.docling_json_size(DEMO, 1) is None
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    assert store.docling_json(DEMO, document.id) is None
+    assert store.docling_json_size(DEMO, document.id) is None
+    store.complete(DEMO, document.id, sample_fragments(1), '{"name": "Règlement"}')
+    assert store.docling_json(DEMO, document.id) == '{"name": "Règlement"}'
+    assert store.docling_json_size(DEMO, document.id) == len('{"name": "Règlement"}'.encode())

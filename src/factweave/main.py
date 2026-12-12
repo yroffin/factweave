@@ -5,7 +5,9 @@ Run with: uvicorn factweave.main:build_app --factory --host 0.0.0.0 --port 9000
 
 from fastapi import FastAPI
 
+from factweave.application.docling import ReadDoclingItems, ReadDoclingJson
 from factweave.application.documents import (
+    GetDocument,
     ImportDocument,
     ListDocuments,
     MarkInterruptedImports,
@@ -22,6 +24,7 @@ from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
 from factweave.infrastructure.settings import Settings
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.web.app import Shell, create_app
+from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
 
@@ -42,6 +45,16 @@ def build_app() -> FastAPI:
         ReimportDocument(store),
         settings.max_upload_mb,
     )
+    document_page = DocumentPage(
+        DocumentPageUseCases(
+            open_project=OpenProject(projects),
+            get_document=GetDocument(store),
+            outline_document=OutlineDocument(store),
+            read_fragments=ReadFragments(store),
+            read_docling_json=ReadDoclingJson(store),
+            read_docling_items=ReadDoclingItems(store),
+        )
+    )
     mcp = create_mcp_server(
         McpUseCases(
             list_projects=ListProjects(projects),
@@ -52,7 +65,7 @@ def build_app() -> FastAPI:
         )
     )
     return create_app(
-        Shell(home_page, project_page),
+        Shell(home_page, project_page, document_page),
         mcp,
         on_startup=MarkInterruptedImports(projects, store).execute,
     )

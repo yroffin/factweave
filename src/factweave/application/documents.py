@@ -44,6 +44,19 @@ class OpenProject:
         return _existing_project(self._projects, raw_name)
 
 
+class GetDocument:
+    """One document of a project; raise DocumentNotFoundError if there is none."""
+
+    def __init__(self, store: DocumentStore) -> None:
+        self._store = store
+
+    def execute(self, project: ProjectName, document_id: int) -> Document:
+        document = self._store.get(project, document_id)
+        if document is None:
+            raise DocumentNotFoundError(document_id)
+        return document
+
+
 class ListDocuments:
     def __init__(self, store: DocumentStore) -> None:
         self._store = store

@@ -8,6 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from nicegui import ui
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from factweave.infrastructure.web.document_page import DocumentPage
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
 
@@ -15,14 +16,23 @@ from factweave.infrastructure.web.project_page import ProjectPage
 class Shell:
     """Header shared by every page, and the routes below it."""
 
-    def __init__(self, home_page: HomePage, project_page: ProjectPage) -> None:
+    def __init__(
+        self, home_page: HomePage, project_page: ProjectPage, document_page: DocumentPage
+    ) -> None:
         self._home_page = home_page
         self._project_page = project_page
+        self._document_page = document_page
 
     def render(self) -> None:
         with ui.header():
             ui.link("factweave", "/").classes("text-white text-xl no-underline")
-        ui.sub_pages({"/": self._home_page.render, "/projects/{name}": self._project_page.render})
+        ui.sub_pages(
+            {
+                "/": self._home_page.render,
+                "/projects/{name}": self._project_page.render,
+                "/projects/{name}/documents/{document_id}": self._document_page.render,
+            }
+        )
 
 
 MCP_PATH = "/mcp"

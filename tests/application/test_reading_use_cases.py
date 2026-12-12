@@ -44,7 +44,9 @@ def test_first_read_returns_twenty_fragments_and_the_next_offset() -> None:
     assert [f.position for f in page.fragments] == list(range(20))
     assert page.total == 45
     assert page.next_offset == 20
-    assert page.fragments[0] == FragmentView(1, 0, ("Title",), (1,), "text 0", truncated=False)
+    assert page.fragments[0] == FragmentView(
+        1, 0, ("Title",), (1,), "text 0", truncated=False, item_refs=()
+    )
 
 
 def test_following_next_offset_returns_every_fragment_once() -> None:

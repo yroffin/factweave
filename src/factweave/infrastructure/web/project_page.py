@@ -136,7 +136,12 @@ class ProjectPage:
                 ui.label(NO_DOCUMENT_MESSAGE)
             for document in documents:
                 with ui.row().classes("items-baseline gap-4").mark("document"):
-                    ui.label(str(document.file_name)).classes("font-medium")
+                    if document.status is DocumentStatus.IMPORTED:
+                        ui.link(
+                            str(document.file_name), f"/projects/{project}/documents/{document.id}"
+                        ).classes("font-medium").mark("document-link")
+                    else:
+                        ui.label(str(document.file_name)).classes("font-medium")
                     ui.label(document.status.value).mark(f"status-{document.status.value}")
                     if document.status is DocumentStatus.IMPORTED:
                         ui.label(f"{document.fragment_count} fragments").mark("fragment-count")

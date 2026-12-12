@@ -195,6 +195,14 @@ class DocumentStore(Protocol):
         """Store the fragments and the JSON and set the status to `imported`, atomically."""
         ...
 
+    def docling_json(self, project: ProjectName, document_id: int) -> str | None:
+        """The stored converted document; None when the document has none."""
+        ...
+
+    def docling_json_size(self, project: ProjectName, document_id: int) -> int | None:
+        """Size in bytes (UTF-8) of the stored converted document, without reading it."""
+        ...
+
     def restart(self, project: ProjectName, document_id: int) -> Document:
         """Delete the fragments and the JSON and set the status to `importing`, atomically.
 

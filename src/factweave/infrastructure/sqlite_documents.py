@@ -311,6 +311,25 @@ class SqliteDocumentStore:
                 (DocumentStatus.IMPORTED.value, document_id),
             )
 
+    def docling_json(self, project: ProjectName, document_id: int) -> str | None:
+        if not self._path(project).exists():
+            return None
+        with self._connect(project) as connection:
+            row = connection.execute(
+                "SELECT json FROM docling_document WHERE document_id = ?", (document_id,)
+            ).fetchone()
+        return None if row is None else str(row[0])
+
+    def docling_json_size(self, project: ProjectName, document_id: int) -> int | None:
+        if not self._path(project).exists():
+            return None
+        with self._connect(project) as connection:
+            row = connection.execute(
+                "SELECT length(CAST(json AS BLOB)) FROM docling_document WHERE document_id = ?",
+                (document_id,),
+            ).fetchone()
+        return None if row is None else int(row[0])
+
     def restart(self, project: ProjectName, document_id: int) -> Document:
         with self._transaction(project) as connection:  # BEGIN IMMEDIATE: one writer
             row = connection.execute(

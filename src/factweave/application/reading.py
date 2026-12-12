@@ -29,6 +29,7 @@ class FragmentView:
     pages: tuple[int, ...]
     text: str
     truncated: bool
+    item_refs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -95,6 +96,7 @@ class ReadFragments:
                     pages=stored.fragment.pages,
                     text=text,
                     truncated=truncated,
+                    item_refs=stored.fragment.item_refs,
                 )
             )
         next_offset = offset + len(views)

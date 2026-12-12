@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 from fakes import FakeConverter, FixedClock
 
+from factweave.application.docling import ReadDoclingItems, ReadDoclingJson
 from factweave.application.documents import (
+    GetDocument,
     ImportDocument,
     ListDocuments,
     OpenProject,
@@ -15,10 +17,12 @@ from factweave.application.documents import (
     UploadDocument,
 )
 from factweave.application.projects import CreateProject, ListProjects
+from factweave.application.reading import OutlineDocument, ReadFragments
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.web.app import Shell
+from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
 
@@ -52,6 +56,16 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
             ReimportDocument(store),
             max_upload_mb,
         )
-        return UiWorld(tmp_path, Shell(home, project_page), converter, store)
+        document_page = DocumentPage(
+            DocumentPageUseCases(
+                open_project=OpenProject(projects),
+                get_document=GetDocument(store),
+                outline_document=OutlineDocument(store),
+                read_fragments=ReadFragments(store),
+                read_docling_json=ReadDoclingJson(store),
+                read_docling_items=ReadDoclingItems(store),
+            )
+        )
+        return UiWorld(tmp_path, Shell(home, project_page, document_page), converter, store)
 
     return make

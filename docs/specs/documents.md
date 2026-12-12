@@ -102,7 +102,21 @@ heading path.
   appearance, with the smallest page of its first fragment and its number of
   fragments. Fragments without heading are left out.
 
-These reads are served over MCP (see mcp.md).
+## Converted document
+- The stored converted document is read as docling returned it (JSON text). A
+  document imported before it was kept has none: reading it fails with
+  `No docling JSON: re-import the document`.
+- Its size in bytes (UTF-8) can be known without reading it; a reader can set a
+  limit, above which it fails with
+  `Docling JSON too large to view (<n> MB): download it` (n with one decimal).
+- The docling items of a fragment are found by following each of its `item_refs`, a
+  JSON pointer such as `#/texts/3`, in the converted document. Each item gives its
+  reference, docling's `label`, its pages (the `page_no` of its provenance, sorted,
+  without duplicates) and its JSON. A reference that leads nowhere gives no label
+  and no JSON.
+
+Fragments and the outline are served over MCP (see mcp.md); the converted document
+is not.
 
 ## Storage
 - `projects/<name>/db.sqlite`, tables `document`, `fragment` and `docling_document`

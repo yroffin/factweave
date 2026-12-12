@@ -122,7 +122,7 @@ def test_import_stores_the_fragments_and_marks_imported() -> None:
     assert [
         s.fragment for s in world.store.stored_fragments[(DEMO, document.id)]
     ] == sample_fragments(3)
-    assert world.store.docling_json[(DEMO, document.id)] == SAMPLE_DOCLING_JSON
+    assert world.store.stored_json[(DEMO, document.id)] == SAMPLE_DOCLING_JSON
 
 
 def test_import_failure_keeps_the_message_and_stores_no_fragment() -> None:
@@ -134,7 +134,7 @@ def test_import_failure_keeps_the_message_and_stores_no_fragment() -> None:
     assert stored.status is DocumentStatus.FAILED
     assert stored.error == "could not load document"
     assert world.store.stored_fragments == {}
-    assert world.store.docling_json == {}
+    assert world.store.stored_json == {}
     assert world.files.exists(DEMO, DocumentFileName("broken.pdf"))
 
 
@@ -201,7 +201,7 @@ def test_reimport_sets_the_document_back_to_importing_without_fragments() -> Non
     assert (restarted.id, restarted.file_name) == (document.id, document.file_name)
     assert (restarted.status, restarted.fragment_count) == (DocumentStatus.IMPORTING, 0)
     assert (DEMO, document.id) not in world.store.stored_fragments
-    assert (DEMO, document.id) not in world.store.docling_json
+    assert (DEMO, document.id) not in world.store.stored_json
 
 
 def test_reimport_then_import_stores_the_new_fragments() -> None:
@@ -239,7 +239,7 @@ def test_a_reimport_docling_cannot_convert_ends_failed_without_fragments() -> No
         "bad PDF",
         0,
     )
-    assert (DEMO, document.id) not in world.store.docling_json
+    assert (DEMO, document.id) not in world.store.stored_json
 
 
 def test_reimport_refuses_a_document_still_importing() -> None:

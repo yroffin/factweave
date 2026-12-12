@@ -23,6 +23,15 @@ Copilot...). CLAUDE.md only imports it.
 ## Git
 - Never commit, push, create or switch branches, open a PR, or rewrite history: I do
   it. Leave changes in the working tree and tell me what is ready to commit.
+- When you tell me what is ready to commit, always add a proposed commit message in a
+  code block, ready to paste:
+  - Conventional Commits with a gitmoji: `<type>(<scope>): :<gitmoji>: <summary>`
+    (e.g. `feat(documents): :sparkles: ...`, `fix(mcp): :bug: ...`,
+    `docs(specs): :memo: ...`); summary in English, imperative, lowercase, no period.
+  - Body: one line naming the change (`Change 0005.`) and what it brings, then one
+    bullet per notable point (domain, application, infrastructure, ADR, specs, tests).
+  - End with the attribution trailer the agent is configured to add, if any.
+  - Remind me to delete the file in docs/changes/ before committing.
 - Read-only git commands (status, diff, log) are fine.
 
 ## Product rules (ADR 0001)

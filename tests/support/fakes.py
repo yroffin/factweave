@@ -49,7 +49,7 @@ class InMemoryDocumentStore:
     def __init__(self) -> None:
         self.documents: dict[ProjectName, list[Document]] = {}
         self.stored_fragments: dict[tuple[ProjectName, int], list[StoredFragment]] = {}
-        self.docling_json: dict[tuple[ProjectName, int], str] = {}
+        self.stored_json: dict[tuple[ProjectName, int], str] = {}
         self._next_id = 1
         self._next_fragment_id = 1
 
@@ -118,7 +118,7 @@ class InMemoryDocumentStore:
         fragments: Sequence[Fragment],
         docling_json: str,
     ) -> None:
-        self.docling_json[(project, document_id)] = docling_json
+        self.stored_json[(project, document_id)] = docling_json
         stored = []
         for fragment in fragments:
             stored.append(StoredFragment(self._next_fragment_id, fragment))
@@ -133,6 +133,13 @@ class InMemoryDocumentStore:
             page_count=max((page for f in fragments for page in f.pages), default=0),
         )
 
+    def docling_json(self, project: ProjectName, document_id: int) -> str | None:
+        return self.stored_json.get((project, document_id))
+
+    def docling_json_size(self, project: ProjectName, document_id: int) -> int | None:
+        stored = self.stored_json.get((project, document_id))
+        return None if stored is None else len(stored.encode())
+
     def restart(self, project: ProjectName, document_id: int) -> Document:
         current = self.get(project, document_id)
         if current is None:
@@ -140,7 +147,7 @@ class InMemoryDocumentStore:
         if current.status is DocumentStatus.IMPORTING:
             raise DocumentImportingError(current.file_name)
         self.stored_fragments.pop((project, document_id), None)
-        self.docling_json.pop((project, document_id), None)
+        self.stored_json.pop((project, document_id), None)
         self._update(
             project,
             document_id,
@@ -190,9 +197,11 @@ class FakeConverter:
         self,
         fragments: list[Fragment] | None = None,
         error: Exception | None = None,
+        docling_json: str = SAMPLE_DOCLING_JSON,
     ) -> None:
         self.fragments = sample_fragments() if fragments is None else fragments
         self.error = error
+        self.docling_json = docling_json
         self.gate = threading.Event()
         self.gate.set()
         self.calls: list[tuple[DocumentFileName, bytes]] = []
@@ -202,7 +211,7 @@ class FakeConverter:
         self.gate.wait(timeout=10)
         if self.error is not None:
             raise self.error
-        return Conversion(self.fragments, SAMPLE_DOCLING_JSON)
+        return Conversion(self.fragments, self.docling_json)
 
 
 __all__ = [

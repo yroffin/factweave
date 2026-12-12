@@ -1,17 +1,22 @@
 """Documents and fragments in projects/<name>/db.sqlite (ADR 0004 for the schema)."""
 
+import builtins
 import json
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from factweave.domain.documents import (
     Document,
     DocumentFileName,
     DocumentStatus,
     Fragment,
+    FragmentFilter,
+    FragmentLocation,
+    StoredFragment,
 )
 from factweave.domain.projects import ProjectName
 
@@ -44,6 +49,38 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
     ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
+
+_DOCUMENT_COLUMNS = """
+    d.id, d.file_name, d.status, d.error, d.imported_at,
+    (SELECT COUNT(*) FROM fragment f WHERE f.document_id = d.id),
+    (SELECT COALESCE(MAX(p.value), 0) FROM fragment f, json_each(f.pages) p
+     WHERE f.document_id = d.id)
+"""
+
+
+def _document(row: tuple[Any, ...]) -> Document:
+    return Document(
+        id=row[0],
+        file_name=DocumentFileName(row[1]),
+        status=DocumentStatus(row[2]),
+        error=row[3],
+        imported_at=datetime.fromisoformat(row[4]),
+        fragment_count=row[5],
+        page_count=row[6],
+    )
+
+
+def _filter_sql(fragment_filter: FragmentFilter) -> tuple[str, list[object]]:
+    """WHERE clauses (on fragment alias f) and parameters for a fragment filter."""
+    clauses: list[str] = []
+    parameters: list[object] = []
+    if fragment_filter.page is not None:
+        clauses.append("EXISTS (SELECT 1 FROM json_each(f.pages) WHERE value = ?)")
+        parameters.append(fragment_filter.page)
+    if fragment_filter.section is not None:
+        clauses.append("EXISTS (SELECT 1 FROM json_each(f.headings) WHERE value = ?)")
+        parameters.append(fragment_filter.section)
+    return "".join(f" AND {clause}" for clause in clauses), parameters
 
 
 class SchemaTooNewError(Exception):
@@ -116,6 +153,7 @@ class SqliteDocumentStore:
             error=None,
             imported_at=imported_at,
             fragment_count=0,
+            page_count=0,
         )
 
     def exists(self, project: ProjectName, file_name: DocumentFileName) -> bool:
@@ -132,21 +170,81 @@ class SqliteDocumentStore:
             return []  # never create a database just to read it
         with self._connect(project) as connection:
             rows = connection.execute(
-                """
-                SELECT d.id, d.file_name, d.status, d.error, d.imported_at,
-                       (SELECT COUNT(*) FROM fragment f WHERE f.document_id = d.id)
-                FROM document d ORDER BY d.id
-                """
+                f"SELECT {_DOCUMENT_COLUMNS} FROM document d ORDER BY d.id"
+            ).fetchall()
+        return [_document(row) for row in rows]
+
+    def get(self, project: ProjectName, document_id: int) -> Document | None:
+        if not self._path(project).exists():
+            return None
+        with self._connect(project) as connection:
+            row = connection.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM document d WHERE d.id = ?", (document_id,)
+            ).fetchone()
+        return None if row is None else _document(row)
+
+    def count_fragments(
+        self, project: ProjectName, document_id: int, fragment_filter: FragmentFilter
+    ) -> int:
+        if not self._path(project).exists():
+            return 0
+        where, parameters = _filter_sql(fragment_filter)
+        with self._connect(project) as connection:
+            row = connection.execute(
+                f"SELECT COUNT(*) FROM fragment f WHERE f.document_id = ?{where}",
+                [document_id, *parameters],
+            ).fetchone()
+        return int(row[0])
+
+    def fragments(
+        self,
+        project: ProjectName,
+        document_id: int,
+        fragment_filter: FragmentFilter,
+        offset: int,
+        limit: int,
+    ) -> builtins.list[StoredFragment]:
+        if not self._path(project).exists():
+            return []
+        where, parameters = _filter_sql(fragment_filter)
+        with self._connect(project) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT f.id, f.position, f.text, f.headings, f.pages, f.item_refs
+                FROM fragment f WHERE f.document_id = ?{where}
+                ORDER BY f.position LIMIT ? OFFSET ?
+                """,
+                [document_id, *parameters, limit, offset],
             ).fetchall()
         return [
-            Document(
+            StoredFragment(
                 id=row[0],
-                file_name=DocumentFileName(row[1]),
-                status=DocumentStatus(row[2]),
-                error=row[3],
-                imported_at=datetime.fromisoformat(row[4]),
-                fragment_count=row[5],
+                fragment=Fragment(
+                    position=row[1],
+                    text=row[2],
+                    headings=tuple(json.loads(row[3])),
+                    pages=tuple(json.loads(row[4])),
+                    item_refs=tuple(json.loads(row[5])),
+                ),
             )
+            for row in rows
+        ]
+
+    def fragment_locations(
+        self, project: ProjectName, document_id: int
+    ) -> builtins.list[FragmentLocation]:
+        if not self._path(project).exists():
+            return []
+        with self._connect(project) as connection:
+            rows = connection.execute(
+                """
+                SELECT f.position, f.headings, f.pages FROM fragment f
+                WHERE f.document_id = ? ORDER BY f.position
+                """,
+                (document_id,),
+            ).fetchall()
+        return [
+            FragmentLocation(row[0], tuple(json.loads(row[1])), tuple(json.loads(row[2])))
             for row in rows
         ]
 

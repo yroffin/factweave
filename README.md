@@ -25,6 +25,15 @@ uv run uvicorn factweave.main:build_app --factory --reload --port 9000
 
 `--reload` restarts core when a file under `src/` changes.
 
+### Connect an MCP client
+
+`core` serves read-only MCP tools on http://localhost:9000/mcp (streamable HTTP, no
+authentication, localhost only; see docs/specs/mcp.md). For example with Claude Code:
+
+```sh
+claude mcp add --transport http factweave http://localhost:9000/mcp
+```
+
 ### Quality gate and hooks
 
 ```sh
@@ -50,6 +59,7 @@ docs/
   specs/               <- current truth, one spec per domain
     configuration.md
     documents.md
+    mcp.md
     projects.md
     ui.md
   decisions/           <- short ADRs, never edited, only superseded
@@ -57,6 +67,7 @@ docs/
     0002-python-clean-architecture.md
     0003-no-secrets-in-versioned-files.md
     0004-sqlite-schema-versioning.md
+    0005-stateless-mcp-tools.md
   changes/             <- one file per iteration in progress
     NNNN-<short-name>.md
 ```

@@ -4,7 +4,9 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from mcp.server.mcpserver import MCPServer
 from nicegui import ui
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
@@ -23,12 +25,36 @@ class Shell:
         ui.sub_pages({"/": self._home_page.render, "/projects/{name}": self._project_page.render})
 
 
-def create_app(shell: Shell, on_startup: Callable[[], object]) -> FastAPI:
+MCP_PATH = "/mcp"
+
+
+class McpWithoutTrailingSlash:
+    """Serve /mcp as /mcp/: the mounted MCP app only answers below the mount point."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] == MCP_PATH:
+            scope = {**scope, "path": f"{MCP_PATH}/", "raw_path": f"{MCP_PATH}/".encode()}
+        await self._app(scope, receive, send)
+
+
+def create_app(shell: Shell, mcp: MCPServer, on_startup: Callable[[], object]) -> FastAPI:
+    """FastAPI app with the MCP server on /mcp and NiceGUI on every other path."""
+    # Stateless: no MCP session state, each request stands alone (ADR 0005).
+    # Default transport security: only localhost Host headers are accepted.
+    mcp_app = mcp.streamable_http_app(streamable_http_path="/", stateless_http=True)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        on_startup()
-        yield
+        # A mounted app does not run its own lifespan: run the MCP session manager here.
+        async with mcp.session_manager.run():
+            on_startup()
+            yield
 
     app = FastAPI(lifespan=lifespan)
+    app.mount(MCP_PATH, mcp_app)
+    app.add_middleware(McpWithoutTrailingSlash)
     ui.run_with(app, root=shell.render, title="factweave", show_welcome_message=False)
     return app

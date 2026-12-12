@@ -62,8 +62,9 @@ Copilot...). CLAUDE.md only imports it.
 - Names:
   - Tables: document, fragment, entity, relation, fact, run, alert
   - Fact status: proposed, validated, rejected
-  - MCP tools: project_open, document_import, documents_list, profile_read,
-    fragments_read, figure_read, method_read, document_set_type, facts_propose,
+  - MCP tools: projects_list, document_import, documents_list, document_outline,
+    profile_read, fragments_read, figure_read, method_read, document_set_type,
+    facts_propose,
     checks_run, graph_query (read-only), facts_list
   - MCP prompts: analyze_project, check_consistency
 - Never: call a model API, write to Grafeo directly, return a whole document over

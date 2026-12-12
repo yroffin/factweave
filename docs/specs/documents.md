@@ -62,6 +62,27 @@ again (no delete or re-import yet).
 docling serialises a table as one line of text per fragment; the result can lose
 header cells.
 
+## Reading fragments
+- A document's page count is the highest page number of its fragments; 0 for formats
+  without pages.
+- Fragments are read in document order (position), optionally filtered:
+  - by page: fragments whose pages contain that page;
+  - by section: fragments whose heading path contains that exact heading, at any
+    level;
+  - both filters combine.
+- A read is paginated with `offset` and `limit` (1 to 50, default 20) and gives the
+  number of matching fragments and the offset of the next read.
+- A read holds at most 100 000 characters of text; a longer fragment is returned
+  alone and cut, marked truncated.
+- Reading an unknown document fails with `Document <id> not found`.
+
+## Outline
+- The outline of a document lists each distinct heading path once, in order of first
+  appearance, with the smallest page of its first fragment and its number of
+  fragments. Fragments without heading are left out.
+
+These reads are served over MCP (see mcp.md).
+
 ## Storage
 - `projects/<name>/db.sqlite`, tables `document` and `fragment`.
 - The database is created on the first upload of the project, never just to read.

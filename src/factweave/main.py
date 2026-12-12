@@ -13,9 +13,11 @@ from factweave.application.documents import (
     UploadDocument,
 )
 from factweave.application.projects import CreateProject, ListProjects
+from factweave.application.reading import OutlineDocument, ReadFragments
 from factweave.infrastructure.docling_serve import DoclingServeConverter
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles, SystemClock
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
+from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
 from factweave.infrastructure.settings import Settings
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.web.app import Shell, create_app
@@ -38,7 +40,17 @@ def build_app() -> FastAPI:
         ImportDocument(store, files, converter),
         settings.max_upload_mb,
     )
+    mcp = create_mcp_server(
+        McpUseCases(
+            list_projects=ListProjects(projects),
+            open_project=OpenProject(projects),
+            list_documents=ListDocuments(store),
+            outline_document=OutlineDocument(store),
+            read_fragments=ReadFragments(store),
+        )
+    )
     return create_app(
         Shell(home_page, project_page),
+        mcp,
         on_startup=MarkInterruptedImports(projects, store).execute,
     )

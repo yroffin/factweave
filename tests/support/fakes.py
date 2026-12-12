@@ -13,6 +13,9 @@ from factweave.domain.documents import (
     DocumentFileName,
     DocumentStatus,
     Fragment,
+    FragmentFilter,
+    FragmentLocation,
+    StoredFragment,
 )
 from factweave.domain.projects import ProjectName
 
@@ -42,14 +45,15 @@ class FixedClock:
 class InMemoryDocumentStore:
     def __init__(self) -> None:
         self.documents: dict[ProjectName, list[Document]] = {}
-        self.fragments: dict[tuple[ProjectName, int], list[Fragment]] = {}
+        self.stored_fragments: dict[tuple[ProjectName, int], list[StoredFragment]] = {}
         self._next_id = 1
+        self._next_fragment_id = 1
 
     def add(
         self, project: ProjectName, file_name: DocumentFileName, imported_at: datetime
     ) -> Document:
         document = Document(
-            self._next_id, file_name, DocumentStatus.IMPORTING, None, imported_at, 0
+            self._next_id, file_name, DocumentStatus.IMPORTING, None, imported_at, 0, 0
         )
         self._next_id += 1
         self.documents.setdefault(project, []).append(document)
@@ -61,6 +65,43 @@ class InMemoryDocumentStore:
     def list(self, project: ProjectName) -> list[Document]:
         return list(self.documents.get(project, []))
 
+    def get(self, project: ProjectName, document_id: int) -> Document | None:
+        return next((d for d in self.documents.get(project, []) if d.id == document_id), None)
+
+    def _matching(
+        self, project: ProjectName, document_id: int, fragment_filter: FragmentFilter
+    ) -> list[StoredFragment]:
+        return [
+            stored
+            for stored in self.stored_fragments.get((project, document_id), [])
+            if (fragment_filter.page is None or fragment_filter.page in stored.fragment.pages)
+            and (
+                fragment_filter.section is None
+                or fragment_filter.section in stored.fragment.headings
+            )
+        ]
+
+    def count_fragments(
+        self, project: ProjectName, document_id: int, fragment_filter: FragmentFilter
+    ) -> int:
+        return len(self._matching(project, document_id, fragment_filter))
+
+    def fragments(
+        self,
+        project: ProjectName,
+        document_id: int,
+        fragment_filter: FragmentFilter,
+        offset: int,
+        limit: int,
+    ) -> list[StoredFragment]:
+        return self._matching(project, document_id, fragment_filter)[offset : offset + limit]
+
+    def fragment_locations(self, project: ProjectName, document_id: int) -> list[FragmentLocation]:
+        return [
+            FragmentLocation(s.fragment.position, s.fragment.headings, s.fragment.pages)
+            for s in self.stored_fragments.get((project, document_id), [])
+        ]
+
     def _update(self, project: ProjectName, document_id: int, **changes: object) -> None:
         documents = self.documents[project]
         index = next(i for i, d in enumerate(documents) if d.id == document_id)
@@ -69,13 +110,18 @@ class InMemoryDocumentStore:
     def complete(
         self, project: ProjectName, document_id: int, fragments: Sequence[Fragment]
     ) -> None:
-        self.fragments[(project, document_id)] = list(fragments)
+        stored = []
+        for fragment in fragments:
+            stored.append(StoredFragment(self._next_fragment_id, fragment))
+            self._next_fragment_id += 1
+        self.stored_fragments[(project, document_id)] = stored
         self._update(
             project,
             document_id,
             status=DocumentStatus.IMPORTED,
             error=None,
             fragment_count=len(fragments),
+            page_count=max((page for f in fragments for page in f.pages), default=0),
         )
 
     def fail(self, project: ProjectName, document_id: int, error: str) -> None:

@@ -12,6 +12,7 @@ dependencies = [
     "pydantic-settings",
     "pyyaml",
     "uvicorn",
+    "mcp>=2.3.0",
 ]
 
 [dependency-groups]

@@ -113,7 +113,9 @@ def test_import_stores_the_fragments_and_marks_imported() -> None:
     [stored] = world.store.list(DEMO)
     assert stored.status is DocumentStatus.IMPORTED
     assert stored.fragment_count == 3
-    assert world.store.fragments[(DEMO, document.id)] == sample_fragments(3)
+    assert [
+        s.fragment for s in world.store.stored_fragments[(DEMO, document.id)]
+    ] == sample_fragments(3)
 
 
 def test_import_failure_keeps_the_message_and_stores_no_fragment() -> None:
@@ -124,7 +126,7 @@ def test_import_failure_keeps_the_message_and_stores_no_fragment() -> None:
     [stored] = world.store.list(DEMO)
     assert stored.status is DocumentStatus.FAILED
     assert stored.error == "could not load document"
-    assert world.store.fragments == {}
+    assert world.store.stored_fragments == {}
     assert world.files.exists(DEMO, DocumentFileName("broken.pdf"))
 
 

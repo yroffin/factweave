@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 from fakes import sample_fragments
 
-from factweave.domain.documents import DocumentFileName, DocumentStatus, Fragment
+from factweave.domain.documents import (
+    DocumentFileName,
+    DocumentStatus,
+    Fragment,
+    FragmentFilter,
+    FragmentLocation,
+)
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.sqlite_documents import (
     SCHEMA_VERSION,
@@ -110,3 +116,79 @@ def test_a_newer_schema_is_refused(store: SqliteDocumentStore, tmp_path: Path) -
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
     with pytest.raises(SchemaTooNewError):
         store.list(DEMO)
+
+
+def imported_document(store: SqliteDocumentStore, fragments: list[Fragment]) -> int:
+    document = store.add(DEMO, DocumentFileName("rc.pdf"), NOW)
+    store.complete(DEMO, document.id, fragments)
+    return document.id
+
+
+LOCATED = [
+    Fragment(0, "intro", (), (1,), ()),
+    Fragment(1, "a", ("Règlement",), (1, 2), ("#/texts/1",)),
+    Fragment(2, "b", ("Règlement", "Article 2"), (3,), ()),
+    Fragment(3, "c", ("Annexe",), (), ()),
+]
+
+
+def test_reading_fragments_never_creates_the_database(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    assert store.get(DEMO, 1) is None
+    assert store.count_fragments(DEMO, 1, FragmentFilter()) == 0
+    assert store.fragments(DEMO, 1, FragmentFilter(), 0, 20) == []
+    assert store.fragment_locations(DEMO, 1) == []
+    assert not (tmp_path / "demo" / "db.sqlite").exists()
+
+
+def test_get_and_page_count(store: SqliteDocumentStore) -> None:
+    document_id = imported_document(store, LOCATED)
+    document = store.get(DEMO, document_id)
+    assert document is not None
+    assert (document.fragment_count, document.page_count) == (4, 3)
+    assert store.list(DEMO) == [document]
+    assert store.get(DEMO, document_id + 1) is None
+
+
+def test_page_count_is_zero_without_pages(store: SqliteDocumentStore) -> None:
+    document_id = imported_document(store, [Fragment(0, "html", (), (), ())])
+    document = store.get(DEMO, document_id)
+    assert document is not None
+    assert document.page_count == 0
+
+
+def test_fragments_keep_their_ids_order_and_fields(store: SqliteDocumentStore) -> None:
+    document_id = imported_document(store, LOCATED)
+    stored = store.fragments(DEMO, document_id, FragmentFilter(), 0, 20)
+    assert [s.fragment for s in stored] == LOCATED
+    assert len({s.id for s in stored}) == 4
+    assert [
+        s.fragment.position for s in store.fragments(DEMO, document_id, FragmentFilter(), 1, 2)
+    ] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("fragment_filter", "positions"),
+    [
+        (FragmentFilter(page=1), [0, 1]),
+        (FragmentFilter(section="Règlement"), [1, 2]),
+        (FragmentFilter(section="Article 2"), [2]),
+        (FragmentFilter(page=3, section="Règlement"), [2]),
+        (FragmentFilter(page=9), []),
+    ],
+)
+def test_fragment_filters(
+    store: SqliteDocumentStore, fragment_filter: FragmentFilter, positions: list[int]
+) -> None:
+    document_id = imported_document(store, LOCATED)
+    stored = store.fragments(DEMO, document_id, fragment_filter, 0, 20)
+    assert [s.fragment.position for s in stored] == positions
+    assert store.count_fragments(DEMO, document_id, fragment_filter) == len(positions)
+
+
+def test_fragment_locations(store: SqliteDocumentStore) -> None:
+    document_id = imported_document(store, LOCATED)
+    assert store.fragment_locations(DEMO, document_id) == [
+        FragmentLocation(f.position, f.headings, f.pages) for f in LOCATED
+    ]

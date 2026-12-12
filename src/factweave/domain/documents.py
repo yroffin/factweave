@@ -1,5 +1,6 @@
 """Documents imported into a project and their fragments (spec: docs/specs/documents.md)."""
 
+import builtins
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -59,6 +60,8 @@ class Document:
     error: str | None
     imported_at: datetime
     fragment_count: int
+    page_count: int
+    """Highest page number of its fragments; 0 for formats without pages."""
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,31 @@ class Fragment:
     item_refs: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class StoredFragment:
+    """A fragment as stored, with the `fragment_id` facts cite."""
+
+    id: int
+    fragment: Fragment
+
+
+@dataclass(frozen=True)
+class FragmentLocation:
+    """Where a fragment sits in its document, without its text."""
+
+    position: int
+    headings: tuple[str, ...]
+    pages: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class FragmentFilter:
+    """Keeps the fragments on `page` and under the heading `section`; None keeps all."""
+
+    page: int | None = None
+    section: str | None = None
+
+
 class DocumentAlreadyExistsError(Exception):
     def __init__(self, file_name: DocumentFileName) -> None:
         super().__init__(f"Document {file_name} already exists")
@@ -82,6 +110,12 @@ class FileTooLargeError(Exception):
     def __init__(self, max_mb: int) -> None:
         super().__init__(f"File larger than {max_mb} MB")
         self.max_mb = max_mb
+
+
+class DocumentNotFoundError(Exception):
+    def __init__(self, document_id: int) -> None:
+        super().__init__(f"Document {document_id} not found")
+        self.document_id = document_id
 
 
 class ConversionFailedError(Exception):
@@ -109,6 +143,29 @@ class DocumentStore(Protocol):
 
     def list(self, project: ProjectName) -> list[Document]:
         """Return the documents in import order."""
+        ...
+
+    def get(self, project: ProjectName, document_id: int) -> Document | None: ...
+
+    def count_fragments(
+        self, project: ProjectName, document_id: int, fragment_filter: FragmentFilter
+    ) -> int: ...
+
+    def fragments(
+        self,
+        project: ProjectName,
+        document_id: int,
+        fragment_filter: FragmentFilter,
+        offset: int,
+        limit: int,
+    ) -> builtins.list[StoredFragment]:
+        """Return the matching fragments in document order, from `offset`."""
+        ...
+
+    def fragment_locations(
+        self, project: ProjectName, document_id: int
+    ) -> builtins.list[FragmentLocation]:
+        """Return where every fragment of the document sits, in document order."""
         ...
 
     def complete(

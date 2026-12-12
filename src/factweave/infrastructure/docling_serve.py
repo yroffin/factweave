@@ -1,12 +1,15 @@
 """docling-serve client: hierarchical chunking through the async endpoints."""
 
+import json
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 from pydantic import BaseModel
 
 from factweave.domain.documents import (
+    Conversion,
     ConversionFailedError,
     ConverterUnavailableError,
     DocumentFileName,
@@ -14,6 +17,12 @@ from factweave.domain.documents import (
 )
 
 SUBMIT_PATH = "/v1/chunk/hierarchical/file/async"
+# Options of every import (spec: docs/specs/documents.md, Import).
+IMPORT_OPTIONS = {
+    "include_converted_doc": "true",  # the DoclingDocument JSON comes with the chunks
+    "chunking_use_markdown_tables": "true",  # tables in Markdown, header row kept
+    "convert_do_pdf_heading_hierarchy": "true",  # heading levels of PDF files
+}
 # docling reports these document statuses; anything else means no usable chunks.
 _USABLE_STATUSES = {"success", "partial_success"}
 
@@ -28,9 +37,14 @@ class _Error(BaseModel):
     error_message: str
 
 
+class _Content(BaseModel):
+    json_content: dict[str, Any] | None = None
+
+
 class _DocumentResult(BaseModel):
     status: str
     errors: list[_Error] = []
+    content: _Content | None = None
 
 
 class _Chunk(BaseModel):
@@ -59,17 +73,19 @@ class DoclingServeConverter:
         self._poll_interval = poll_interval
         self._sleep = sleep
 
-    def convert(self, file_name: DocumentFileName, content: bytes) -> list[Fragment]:
+    def convert(self, file_name: DocumentFileName, content: bytes) -> Conversion:
         try:
             task = self._submit(file_name, content)
             self._wait(task)
             result = self._result(task)
         except httpx.TransportError as error:
             raise ConverterUnavailableError from error
-        return self._fragments(result)
+        return Conversion(self._fragments(result), self._docling_json(result))
 
     def _submit(self, file_name: DocumentFileName, content: bytes) -> _Task:
-        response = self._client.post(SUBMIT_PATH, files={"files": (file_name.value, content)})
+        response = self._client.post(
+            SUBMIT_PATH, files={"files": (file_name.value, content)}, data=IMPORT_OPTIONS
+        )
         self._raise_for_status(response)
         return _Task.model_validate_json(response.content)
 
@@ -97,6 +113,14 @@ class DoclingServeConverter:
             raise ConverterUnavailableError
         if response.is_client_error:
             raise ConversionFailedError(f"ingest answered {response.status_code}")
+
+    @staticmethod
+    def _docling_json(result: _ChunkResult) -> str:
+        """The converted document of the single file sent."""
+        contents = [d.content.json_content for d in result.documents if d.content]
+        if len(contents) != 1 or contents[0] is None:
+            raise ConversionFailedError("ingest returned no converted document")
+        return json.dumps(contents[0], ensure_ascii=False)
 
     @staticmethod
     def _fragments(result: _ChunkResult) -> list[Fragment]:

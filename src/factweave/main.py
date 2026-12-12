@@ -10,6 +10,7 @@ from factweave.application.documents import (
     ListDocuments,
     MarkInterruptedImports,
     OpenProject,
+    ReimportDocument,
     UploadDocument,
 )
 from factweave.application.projects import CreateProject, ListProjects
@@ -38,6 +39,7 @@ def build_app() -> FastAPI:
         ListDocuments(store),
         UploadDocument(projects, store, files, SystemClock(), settings.max_upload_mb),
         ImportDocument(store, files, converter),
+        ReimportDocument(store),
         settings.max_upload_mb,
     )
     mcp = create_mcp_server(

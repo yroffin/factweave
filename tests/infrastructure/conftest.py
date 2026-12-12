@@ -11,6 +11,7 @@ from factweave.application.documents import (
     ImportDocument,
     ListDocuments,
     OpenProject,
+    ReimportDocument,
     UploadDocument,
 )
 from factweave.application.projects import CreateProject, ListProjects
@@ -48,6 +49,7 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
             ListDocuments(store),
             UploadDocument(projects, store, files, FixedClock(), max_upload_mb),
             ImportDocument(store, files, converter),
+            ReimportDocument(store),
             max_upload_mb,
         )
         return UiWorld(tmp_path, Shell(home, project_page), converter, store)

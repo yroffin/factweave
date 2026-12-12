@@ -12,6 +12,8 @@ from typing import Any
 from factweave.domain.documents import (
     Document,
     DocumentFileName,
+    DocumentImportingError,
+    DocumentNotFoundError,
     DocumentStatus,
     Fragment,
     FragmentFilter,
@@ -46,6 +48,33 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             UNIQUE (document_id, position)
         )
         """,
+    ),
+    (
+        """
+        CREATE TABLE IF NOT EXISTS docling_document (
+            document_id INTEGER PRIMARY KEY REFERENCES document (id),
+            json TEXT NOT NULL
+        )
+        """,
+        # AUTOINCREMENT: a fragment_id is never given again, even after a re-import
+        # deleted the fragments holding the highest ids. SQLite cannot add it to an
+        # existing table: the table is rebuilt, ids kept.
+        """
+        CREATE TABLE fragment_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id INTEGER NOT NULL REFERENCES document (id),
+            position INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            headings TEXT NOT NULL,
+            pages TEXT NOT NULL,
+            item_refs TEXT NOT NULL,
+            UNIQUE (document_id, position)
+        )
+        """,
+        "INSERT INTO fragment_v2 SELECT id, document_id, position, text, headings, pages,"
+        " item_refs FROM fragment",
+        "DROP TABLE fragment",
+        "ALTER TABLE fragment_v2 RENAME TO fragment",
     ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -249,7 +278,11 @@ class SqliteDocumentStore:
         ]
 
     def complete(
-        self, project: ProjectName, document_id: int, fragments: Sequence[Fragment]
+        self,
+        project: ProjectName,
+        document_id: int,
+        fragments: Sequence[Fragment],
+        docling_json: str,
     ) -> None:
         with self._transaction(project) as connection:
             connection.executemany(
@@ -270,9 +303,33 @@ class SqliteDocumentStore:
                 ],
             )
             connection.execute(
+                "INSERT INTO docling_document (document_id, json) VALUES (?, ?)",
+                (document_id, docling_json),
+            )
+            connection.execute(
                 "UPDATE document SET status = ?, error = NULL WHERE id = ?",
                 (DocumentStatus.IMPORTED.value, document_id),
             )
+
+    def restart(self, project: ProjectName, document_id: int) -> Document:
+        with self._transaction(project) as connection:  # BEGIN IMMEDIATE: one writer
+            row = connection.execute(
+                "SELECT file_name, status FROM document WHERE id = ?", (document_id,)
+            ).fetchone()
+            if row is None:
+                raise DocumentNotFoundError(document_id)
+            if row[1] == DocumentStatus.IMPORTING.value:
+                raise DocumentImportingError(DocumentFileName(row[0]))
+            connection.execute("DELETE FROM fragment WHERE document_id = ?", (document_id,))
+            connection.execute("DELETE FROM docling_document WHERE document_id = ?", (document_id,))
+            connection.execute(
+                "UPDATE document SET status = ?, error = NULL WHERE id = ?",
+                (DocumentStatus.IMPORTING.value, document_id),
+            )
+            row = connection.execute(
+                f"SELECT {_DOCUMENT_COLUMNS} FROM document d WHERE d.id = ?", (document_id,)
+            ).fetchone()
+        return _document(row)
 
     def fail(self, project: ProjectName, document_id: int, error: str) -> None:
         with self._transaction(project) as connection:

@@ -1,6 +1,7 @@
 import pytest
 from fakes import (
     FIXED_NOW,
+    SAMPLE_DOCLING_JSON,
     FakeConverter,
     FixedClock,
     InMemoryDocumentFiles,
@@ -12,17 +13,22 @@ from fakes import (
 from factweave.application.documents import (
     IMPORT_INTERRUPTED_MESSAGE,
     INGEST_UNAVAILABLE_MESSAGE,
+    ORIGINAL_FILE_MISSING_MESSAGE,
     ImportDocument,
     ListDocuments,
     MarkInterruptedImports,
     OpenProject,
+    ReimportDocument,
     UploadDocument,
 )
 from factweave.domain.documents import (
     ConversionFailedError,
     ConverterUnavailableError,
+    Document,
     DocumentAlreadyExistsError,
     DocumentFileName,
+    DocumentImportingError,
+    DocumentNotFoundError,
     DocumentStatus,
     FileTooLargeError,
     InvalidDocumentNameError,
@@ -116,6 +122,7 @@ def test_import_stores_the_fragments_and_marks_imported() -> None:
     assert [
         s.fragment for s in world.store.stored_fragments[(DEMO, document.id)]
     ] == sample_fragments(3)
+    assert world.store.docling_json[(DEMO, document.id)] == SAMPLE_DOCLING_JSON
 
 
 def test_import_failure_keeps_the_message_and_stores_no_fragment() -> None:
@@ -127,6 +134,7 @@ def test_import_failure_keeps_the_message_and_stores_no_fragment() -> None:
     assert stored.status is DocumentStatus.FAILED
     assert stored.error == "could not load document"
     assert world.store.stored_fragments == {}
+    assert world.store.docling_json == {}
     assert world.files.exists(DEMO, DocumentFileName("broken.pdf"))
 
 
@@ -164,3 +172,83 @@ def test_open_project() -> None:
     for name in ["missing", "Not Valid", ""]:
         with pytest.raises(ProjectNotFoundError):
             open_project.execute(name)
+
+
+def test_import_without_the_original_file_fails() -> None:
+    world = World()
+    document = world.upload.execute(DEMO, "gone.pdf", b"%PDF")
+    del world.files.files[(DEMO, DocumentFileName("gone.pdf"))]
+    converter = FakeConverter()
+    world.importer(converter).execute(DEMO, document)
+    [stored] = world.store.list(DEMO)
+    assert (stored.status, stored.error) == (DocumentStatus.FAILED, "Original file missing")
+    assert ORIGINAL_FILE_MISSING_MESSAGE == "Original file missing"
+    assert converter.calls == []
+
+
+def imported_document(world: World, fragment_count: int = 3) -> Document:
+    document = world.upload.execute(DEMO, "rc.pdf", b"%PDF")
+    world.importer(FakeConverter(fragments=sample_fragments(fragment_count))).execute(
+        DEMO, document
+    )
+    return document
+
+
+def test_reimport_sets_the_document_back_to_importing_without_fragments() -> None:
+    world = World()
+    document = imported_document(world)
+    restarted = ReimportDocument(world.store).execute(DEMO, document.id)
+    assert (restarted.id, restarted.file_name) == (document.id, document.file_name)
+    assert (restarted.status, restarted.fragment_count) == (DocumentStatus.IMPORTING, 0)
+    assert (DEMO, document.id) not in world.store.stored_fragments
+    assert (DEMO, document.id) not in world.store.docling_json
+
+
+def test_reimport_then_import_stores_the_new_fragments() -> None:
+    world = World()
+    document = imported_document(world, fragment_count=3)
+    old_ids = {s.id for s in world.store.stored_fragments[(DEMO, document.id)]}
+    restarted = ReimportDocument(world.store).execute(DEMO, document.id)
+    world.importer(FakeConverter(fragments=sample_fragments(2))).execute(DEMO, restarted)
+    [stored] = world.store.list(DEMO)
+    assert (stored.id, stored.status, stored.fragment_count) == (
+        document.id,
+        DocumentStatus.IMPORTED,
+        2,
+    )
+    new_ids = {s.id for s in world.store.stored_fragments[(DEMO, document.id)]}
+    assert not old_ids & new_ids
+
+
+def test_reimport_of_a_failed_document_clears_its_error() -> None:
+    world = World()
+    document = world.upload.execute(DEMO, "broken.pdf", b"x")
+    world.importer(FakeConverter(error=ConversionFailedError("bad"))).execute(DEMO, document)
+    restarted = ReimportDocument(world.store).execute(DEMO, document.id)
+    assert (restarted.status, restarted.error) == (DocumentStatus.IMPORTING, None)
+
+
+def test_a_reimport_docling_cannot_convert_ends_failed_without_fragments() -> None:
+    world = World()
+    document = imported_document(world)
+    restarted = ReimportDocument(world.store).execute(DEMO, document.id)
+    world.importer(FakeConverter(error=ConversionFailedError("bad PDF"))).execute(DEMO, restarted)
+    [stored] = world.store.list(DEMO)
+    assert (stored.status, stored.error, stored.fragment_count) == (
+        DocumentStatus.FAILED,
+        "bad PDF",
+        0,
+    )
+    assert (DEMO, document.id) not in world.store.docling_json
+
+
+def test_reimport_refuses_a_document_still_importing() -> None:
+    world = World()
+    document = world.upload.execute(DEMO, "rc.pdf", b"%PDF")
+    with pytest.raises(DocumentImportingError, match=r"Document rc\.pdf is already importing"):
+        ReimportDocument(world.store).execute(DEMO, document.id)
+
+
+def test_reimport_of_an_unknown_document() -> None:
+    with pytest.raises(DocumentNotFoundError, match="Document 9 not found"):
+        ReimportDocument(World().store).execute(DEMO, 9)

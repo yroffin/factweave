@@ -8,6 +8,8 @@ from fakes import sample_fragments
 
 from factweave.domain.documents import (
     DocumentFileName,
+    DocumentImportingError,
+    DocumentNotFoundError,
     DocumentStatus,
     Fragment,
     FragmentFilter,
@@ -15,6 +17,7 @@ from factweave.domain.documents import (
 )
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.sqlite_documents import (
+    MIGRATIONS,
     SCHEMA_VERSION,
     SchemaTooNewError,
     SqliteDocumentStore,
@@ -34,6 +37,14 @@ def database(tmp_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(tmp_path / "demo" / "db.sqlite")
 
 
+def docling_json(tmp_path: Path, document_id: int) -> str | None:
+    with database(tmp_path) as db:
+        row = db.execute(
+            "SELECT json FROM docling_document WHERE document_id = ?", (document_id,)
+        ).fetchone()
+    return None if row is None else str(row[0])
+
+
 def test_reading_never_creates_the_database(store: SqliteDocumentStore, tmp_path: Path) -> None:
     assert store.list(DEMO) == []
     assert not store.exists(DEMO, DocumentFileName("a.pdf"))
@@ -45,9 +56,9 @@ def test_first_write_creates_the_schema_at_the_current_version(
 ) -> None:
     store.add(DEMO, DocumentFileName("a.pdf"), NOW)
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 1
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"document", "fragment"} <= tables
+    assert {"document", "fragment", "docling_document"} <= tables
 
 
 def test_add_list_and_exists(store: SqliteDocumentStore) -> None:
@@ -66,7 +77,7 @@ def test_complete_stores_fragments_in_order(store: SqliteDocumentStore, tmp_path
         Fragment(1, "Durée\nQuatre ans", ("Durée",), (2, 3), ("#/texts/7", "#/tables/0")),
         Fragment(2, "No page", (), (), ()),
     ]
-    store.complete(DEMO, document.id, fragments)
+    store.complete(DEMO, document.id, fragments, '{"name": "Règlement"}')
 
     [stored] = store.list(DEMO)
     assert stored.status is DocumentStatus.IMPORTED
@@ -84,6 +95,7 @@ def test_complete_stores_fragments_in_order(store: SqliteDocumentStore, tmp_path
     assert json.loads(rows[1][5]) == [2, 3]
     assert json.loads(rows[1][6]) == ["#/texts/7", "#/tables/0"]
     assert json.loads(rows[2][5]) == []
+    assert docling_json(tmp_path, document.id) == '{"name": "Règlement"}'
 
 
 def test_fail_keeps_the_message(store: SqliteDocumentStore) -> None:
@@ -95,14 +107,82 @@ def test_fail_keeps_the_message(store: SqliteDocumentStore) -> None:
     assert stored.fragment_count == 0
 
 
-def test_complete_is_atomic(store: SqliteDocumentStore) -> None:
+def test_complete_is_atomic(store: SqliteDocumentStore, tmp_path: Path) -> None:
     document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
     duplicate_positions = [*sample_fragments(1), *sample_fragments(1)]
     with pytest.raises(sqlite3.IntegrityError):
-        store.complete(DEMO, document.id, duplicate_positions)
+        store.complete(DEMO, document.id, duplicate_positions, "{}")
     [stored] = store.list(DEMO)
     assert stored.status is DocumentStatus.IMPORTING
     assert stored.fragment_count == 0
+    assert docling_json(tmp_path, document.id) is None
+
+
+def test_complete_with_a_second_json_stores_nothing(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    with database(tmp_path) as db:  # a JSON row already there makes the insert fail
+        db.execute(
+            "INSERT INTO docling_document (document_id, json) VALUES (?, ?)", (document.id, "{}")
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        store.complete(DEMO, document.id, sample_fragments(2), "{}")
+    [stored] = store.list(DEMO)
+    assert (stored.status, stored.fragment_count) == (DocumentStatus.IMPORTING, 0)
+
+
+def test_restart_deletes_fragments_and_json(store: SqliteDocumentStore, tmp_path: Path) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    store.complete(DEMO, document.id, sample_fragments(3), "{}")
+    old_ids = {s.id for s in store.fragments(DEMO, document.id, FragmentFilter(), 0, 20)}
+    restarted = store.restart(DEMO, document.id)
+    assert (restarted.id, restarted.file_name) == (document.id, document.file_name)
+    assert (restarted.status, restarted.error, restarted.fragment_count) == (
+        DocumentStatus.IMPORTING,
+        None,
+        0,
+    )
+    assert store.list(DEMO) == [restarted]
+    assert docling_json(tmp_path, document.id) is None
+    store.complete(DEMO, document.id, sample_fragments(2), "{}")  # a new import fits
+    assert store.list(DEMO)[0].fragment_count == 2
+    new_ids = {s.id for s in store.fragments(DEMO, document.id, FragmentFilter(), 0, 20)}
+    assert min(new_ids) > max(old_ids)  # a fragment_id is never given again
+
+
+def test_restart_clears_the_error(store: SqliteDocumentStore) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    store.fail(DEMO, document.id, "Bad PDF")
+    assert store.restart(DEMO, document.id).error is None
+
+
+def test_a_version_1_database_is_upgraded_and_keeps_its_data(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    with database(tmp_path) as db:  # what a core knowing only migration 1 created
+        for statement in MIGRATIONS[0]:
+            db.execute(statement)
+        db.execute(
+            "INSERT INTO document (id, file_name, status, imported_at)"
+            " VALUES (1, 'old.pdf', 'imported', ?)",
+            (NOW.isoformat(),),
+        )
+        db.execute(
+            "INSERT INTO fragment (document_id, position, text, headings, pages, item_refs)"
+            " VALUES (1, 0, 'old text', '[\"Old\"]', '[1]', '[]')"
+        )
+        db.execute("PRAGMA user_version = 1")
+    [document] = store.list(DEMO)
+    assert (document.file_name.value, document.fragment_count) == ("old.pdf", 1)
+    assert store.fragments(DEMO, 1, FragmentFilter(), 0, 20)[0].fragment.text == "old text"
+    with database(tmp_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert docling_json(tmp_path, 1) is None
+    store.restart(DEMO, 1)
+    store.complete(DEMO, 1, sample_fragments(1), "{}")
+    [renewed] = store.fragments(DEMO, 1, FragmentFilter(), 0, 20)
+    assert renewed.id > 1  # the upgraded table does not give the old id again
 
 
 def test_imported_at_round_trips(store: SqliteDocumentStore) -> None:
@@ -120,7 +200,7 @@ def test_a_newer_schema_is_refused(store: SqliteDocumentStore, tmp_path: Path) -
 
 def imported_document(store: SqliteDocumentStore, fragments: list[Fragment]) -> int:
     document = store.add(DEMO, DocumentFileName("rc.pdf"), NOW)
-    store.complete(DEMO, document.id, fragments)
+    store.complete(DEMO, document.id, fragments, "{}")
     return document.id
 
 
@@ -192,3 +272,11 @@ def test_fragment_locations(store: SqliteDocumentStore) -> None:
     assert store.fragment_locations(DEMO, document_id) == [
         FragmentLocation(f.position, f.headings, f.pages) for f in LOCATED
     ]
+
+
+def test_restart_refuses_a_document_importing_or_unknown(store: SqliteDocumentStore) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    with pytest.raises(DocumentImportingError):
+        store.restart(DEMO, document.id)
+    with pytest.raises(DocumentNotFoundError):
+        store.restart(DEMO, document.id + 1)

@@ -76,6 +76,15 @@ class Fragment:
 
 
 @dataclass(frozen=True)
+class Conversion:
+    """What the converter returns: the fragments and its full converted document."""
+
+    fragments: list[Fragment]
+    docling_json: str
+    """The converted document (DoclingDocument) as JSON text, kept as docling gives it."""
+
+
+@dataclass(frozen=True)
 class StoredFragment:
     """A fragment as stored, with the `fragment_id` facts cite."""
 
@@ -116,6 +125,14 @@ class DocumentNotFoundError(Exception):
     def __init__(self, document_id: int) -> None:
         super().__init__(f"Document {document_id} not found")
         self.document_id = document_id
+
+
+class DocumentImportingError(Exception):
+    """The document is being imported: it cannot be re-imported now."""
+
+    def __init__(self, file_name: DocumentFileName) -> None:
+        super().__init__(f"Document {file_name} is already importing")
+        self.file_name = file_name
 
 
 class ConversionFailedError(Exception):
@@ -169,9 +186,21 @@ class DocumentStore(Protocol):
         ...
 
     def complete(
-        self, project: ProjectName, document_id: int, fragments: Sequence[Fragment]
+        self,
+        project: ProjectName,
+        document_id: int,
+        fragments: Sequence[Fragment],
+        docling_json: str,
     ) -> None:
-        """Store the fragments and set the status to `imported`, atomically."""
+        """Store the fragments and the JSON and set the status to `imported`, atomically."""
+        ...
+
+    def restart(self, project: ProjectName, document_id: int) -> Document:
+        """Delete the fragments and the JSON and set the status to `importing`, atomically.
+
+        Raise DocumentNotFoundError, or DocumentImportingError if it is already importing
+        (checked in the same transaction, so two re-imports cannot both start).
+        """
         ...
 
     def fail(self, project: ProjectName, document_id: int, error: str) -> None:
@@ -194,7 +223,7 @@ class DocumentFiles(Protocol):
 class DocumentConverter(Protocol):
     """Converts a file and cuts it into fragments."""
 
-    def convert(self, file_name: DocumentFileName, content: bytes) -> list[Fragment]:
+    def convert(self, file_name: DocumentFileName, content: bytes) -> Conversion:
         """Raise ConversionFailedError or ConverterUnavailableError on failure."""
         ...
 

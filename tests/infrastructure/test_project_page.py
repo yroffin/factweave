@@ -3,7 +3,7 @@ from collections.abc import Callable
 
 import pytest
 from conftest import UiWorld
-from fakes import FakeConverter
+from fakes import FakeConverter, sample_fragments
 from nicegui import ui
 from nicegui.elements.upload_files import SmallFileUpload
 from nicegui.testing import User, user_simulation
@@ -131,3 +131,76 @@ async def test_file_larger_than_the_limit_is_refused(make_ui: MakeUi) -> None:
         await user.should_see(NO_DOCUMENT_MESSAGE)
     assert list((world.root / "demo" / "files").iterdir()) == []
     assert not (world.root / "demo" / "db.sqlite").exists()
+
+
+def reimport_buttons(user: User) -> int:
+    """Number of Re-import buttons on the page (find raises when there is none)."""
+    try:
+        elements = user.find(marker="reimport").elements
+    except AssertionError:
+        return 0
+    return len([e for e in elements if isinstance(e, ui.button)])
+
+
+async def test_reimport_is_offered_on_imported_and_failed_documents_only(
+    make_ui: MakeUi,
+) -> None:
+    converter = FakeConverter()
+    world = make_ui(converter)
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        converter.gate.clear()
+        await upload(user, "held.pdf", b"%PDF")
+        await wait_for(user, "importing", marker="status-importing")
+        assert reimport_buttons(user) == 0
+        converter.gate.set()
+        await wait_for(user, "imported", marker="status-imported")
+        assert reimport_buttons(user) == 1
+
+        converter.error = ConversionFailedError("bad")
+        await upload(user, "broken.pdf", b"x")
+        await wait_for(user, "failed", marker="status-failed")
+        assert reimport_buttons(user) == 2
+
+
+async def test_reimport_replaces_the_fragments(make_ui: MakeUi) -> None:
+    converter = FakeConverter(fragments=sample_fragments(3))
+    world = make_ui(converter)
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF")
+        await wait_for(user, "3 fragments", marker="fragment-count")
+        with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
+            old_ids = {row[0] for row in db.execute("SELECT id FROM fragment")}
+
+        converter.fragments = sample_fragments(2)
+        converter.gate.clear()  # hold the re-import to see it importing
+        user.find(marker="reimport").click()
+        await wait_for(user, "importing", marker="status-importing")
+        await user.open("/")  # the UI stays responsive during a re-import
+        await user.should_see("Projects")
+        converter.gate.set()
+        await user.open("/projects/demo")
+        await wait_for(user, "2 fragments", marker="fragment-count")
+
+    with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
+        rows = db.execute("SELECT id, document_id FROM fragment").fetchall()
+        documents = db.execute("SELECT id, file_name FROM document").fetchall()
+        json_rows = db.execute("SELECT document_id FROM docling_document").fetchall()
+    assert documents == [(1, "sample.pdf")]
+    assert len(rows) == 2 and not old_ids & {row[0] for row in rows}
+    assert json_rows == [(1,)]
+
+
+async def test_reimport_without_the_original_file_fails(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF")
+        await wait_for(user, "imported", marker="status-imported")
+        (world.root / "demo" / "files" / "sample.pdf").unlink()
+        user.find(marker="reimport").click()
+        await wait_for(user, "Original file missing", marker="document-error")

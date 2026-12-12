@@ -45,6 +45,10 @@ Every page shares:
 - One row per document, in import order: file name, status (`importing`,
   `imported`, `failed`), `<n> fragments` when imported, the error message when
   failed.
+- A `Re-import` button on each `imported` or `failed` document (see documents.md,
+  Re-import). Pressing it shows the document `importing` at once; the import runs in
+  the background, like an upload. An error (document already importing or gone) is
+  shown as a notification.
 - With no document, shows `No document yet.`.
 - The list refreshes by itself every second when a document changes, in every open
   page.

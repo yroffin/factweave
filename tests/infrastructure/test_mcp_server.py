@@ -37,7 +37,7 @@ class McpWorld:
     def document(self, name: str, fragments: list[Fragment] | None = None) -> int:
         document = self.store.add(DEMO, DocumentFileName(name), NOW)
         if fragments is not None:
-            self.store.complete(DEMO, document.id, fragments)
+            self.store.complete(DEMO, document.id, fragments, "{}")
         return document.id
 
     async def call(self, tool: str, **arguments: Any) -> Any:  # noqa: ANN401

@@ -29,7 +29,7 @@ def fragment(
 
 def imported(store: InMemoryDocumentStore, fragments: list[Fragment]) -> int:
     document = store.add(DEMO, DocumentFileName("rc.pdf"), FIXED_NOW)
-    store.complete(DEMO, document.id, fragments)
+    store.complete(DEMO, document.id, fragments, "{}")
     return document.id
 
 

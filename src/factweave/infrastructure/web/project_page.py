@@ -1,16 +1,22 @@
 """Project page: documents of a project and upload (spec: docs/specs/ui.md)."""
 
+from collections.abc import Awaitable, Callable
+from functools import partial
+
 from nicegui import background_tasks, events, run, ui
 
 from factweave.application.documents import (
     ImportDocument,
     ListDocuments,
     OpenProject,
+    ReimportDocument,
     UploadDocument,
 )
 from factweave.domain.documents import (
     Document,
     DocumentAlreadyExistsError,
+    DocumentImportingError,
+    DocumentNotFoundError,
     DocumentStatus,
     FileTooLargeError,
     InvalidDocumentNameError,
@@ -36,12 +42,14 @@ class ProjectPage:
         list_documents: ListDocuments,
         upload_document: UploadDocument,
         import_document: ImportDocument,
+        reimport_document: ReimportDocument,
         max_upload_mb: int,
     ) -> None:
         self._open_project = open_project
         self._list_documents = list_documents
         self._upload_document = upload_document
         self._import_document = import_document
+        self._reimport_document = reimport_document
         self._max_upload_mb = max_upload_mb
 
     def render(self, name: str) -> None:
@@ -54,14 +62,32 @@ class ProjectPage:
                 return
             ui.label(str(project)).classes("text-2xl")
             documents = ui.column().classes("w-full").mark("document-list")
-            last_snapshot = self._fill_documents(project, documents)
+            last_snapshot: _DocumentsSnapshot = ()
 
             def refresh_if_changed() -> None:
                 nonlocal last_snapshot
                 current = self._list_documents.execute(project)
                 if _snapshot(current) != last_snapshot:
-                    last_snapshot = self._fill_documents(project, documents, current)
+                    last_snapshot = self._fill_documents(project, documents, reimport, current)
 
+            def start_import(document: Document) -> None:
+                background_tasks.create(
+                    run.io_bound(self._import_document.execute, project, document),
+                    name=f"import {project}/{document.file_name}",
+                )
+                refresh_if_changed()
+
+            async def reimport(document_id: int) -> None:
+                try:
+                    document = await run.io_bound(
+                        self._reimport_document.execute, project, document_id
+                    )
+                except (DocumentNotFoundError, DocumentImportingError) as error:
+                    ui.notify(str(error), type="negative")
+                    return
+                start_import(document)
+
+            last_snapshot = self._fill_documents(project, documents, reimport)
             error_label = ui.label().classes("text-negative").mark("upload-error")
 
             async def on_upload(event: events.UploadEventArguments) -> None:
@@ -81,11 +107,7 @@ class ProjectPage:
                     return
                 finally:
                     upload.reset()
-                background_tasks.create(
-                    run.io_bound(self._import_document.execute, project, document),
-                    name=f"import {project}/{document.file_name}",
-                )
-                refresh_if_changed()
+                start_import(document)
 
             def on_rejected() -> None:
                 error_label.text = str(FileTooLargeError(self._max_upload_mb))
@@ -103,6 +125,7 @@ class ProjectPage:
         self,
         project: ProjectName,
         container: ui.column,
+        reimport: Callable[[int], Awaitable[None]],
         documents: list[Document] | None = None,
     ) -> _DocumentsSnapshot:
         if documents is None:
@@ -119,4 +142,8 @@ class ProjectPage:
                         ui.label(f"{document.fragment_count} fragments").mark("fragment-count")
                     if document.error:
                         ui.label(document.error).classes("text-negative").mark("document-error")
+                    if document.status is not DocumentStatus.IMPORTING:
+                        ui.button("Re-import", on_click=partial(reimport, document.id)).props(
+                            "flat dense"
+                        ).mark("reimport")
         return _snapshot(documents)

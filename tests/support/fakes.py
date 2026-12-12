@@ -6,11 +6,14 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 from factweave.domain.documents import (
+    Conversion,
     ConversionFailedError,
     ConverterUnavailableError,
     Document,
     DocumentAlreadyExistsError,
     DocumentFileName,
+    DocumentImportingError,
+    DocumentNotFoundError,
     DocumentStatus,
     Fragment,
     FragmentFilter,
@@ -46,6 +49,7 @@ class InMemoryDocumentStore:
     def __init__(self) -> None:
         self.documents: dict[ProjectName, list[Document]] = {}
         self.stored_fragments: dict[tuple[ProjectName, int], list[StoredFragment]] = {}
+        self.docling_json: dict[tuple[ProjectName, int], str] = {}
         self._next_id = 1
         self._next_fragment_id = 1
 
@@ -108,8 +112,13 @@ class InMemoryDocumentStore:
         documents[index] = replace(documents[index], **changes)  # type: ignore[arg-type]
 
     def complete(
-        self, project: ProjectName, document_id: int, fragments: Sequence[Fragment]
+        self,
+        project: ProjectName,
+        document_id: int,
+        fragments: Sequence[Fragment],
+        docling_json: str,
     ) -> None:
+        self.docling_json[(project, document_id)] = docling_json
         stored = []
         for fragment in fragments:
             stored.append(StoredFragment(self._next_fragment_id, fragment))
@@ -123,6 +132,26 @@ class InMemoryDocumentStore:
             fragment_count=len(fragments),
             page_count=max((page for f in fragments for page in f.pages), default=0),
         )
+
+    def restart(self, project: ProjectName, document_id: int) -> Document:
+        current = self.get(project, document_id)
+        if current is None:
+            raise DocumentNotFoundError(document_id)
+        if current.status is DocumentStatus.IMPORTING:
+            raise DocumentImportingError(current.file_name)
+        self.stored_fragments.pop((project, document_id), None)
+        self.docling_json.pop((project, document_id), None)
+        self._update(
+            project,
+            document_id,
+            status=DocumentStatus.IMPORTING,
+            error=None,
+            fragment_count=0,
+            page_count=0,
+        )
+        document = self.get(project, document_id)
+        assert document is not None
+        return document
 
     def fail(self, project: ProjectName, document_id: int, error: str) -> None:
         self._update(project, document_id, status=DocumentStatus.FAILED, error=error)
@@ -142,6 +171,9 @@ class InMemoryDocumentFiles:
 
     def read(self, project: ProjectName, file_name: DocumentFileName) -> bytes:
         return self.files[(project, file_name)]
+
+
+SAMPLE_DOCLING_JSON = '{"schema_name": "DoclingDocument", "texts": []}'
 
 
 def sample_fragments(count: int = 2) -> list[Fragment]:
@@ -165,15 +197,16 @@ class FakeConverter:
         self.gate.set()
         self.calls: list[tuple[DocumentFileName, bytes]] = []
 
-    def convert(self, file_name: DocumentFileName, content: bytes) -> list[Fragment]:
+    def convert(self, file_name: DocumentFileName, content: bytes) -> Conversion:
         self.calls.append((file_name, content))
         self.gate.wait(timeout=10)
         if self.error is not None:
             raise self.error
-        return self.fragments
+        return Conversion(self.fragments, SAMPLE_DOCLING_JSON)
 
 
 __all__ = [
+    "SAMPLE_DOCLING_JSON",
     "ConversionFailedError",
     "ConverterUnavailableError",
     "FakeConverter",

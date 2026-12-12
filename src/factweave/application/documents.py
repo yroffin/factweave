@@ -9,6 +9,8 @@ from factweave.domain.documents import (
     DocumentConverter,
     DocumentFileName,
     DocumentFiles,
+    DocumentImportingError,
+    DocumentNotFoundError,
     DocumentStatus,
     DocumentStore,
     FileTooLargeError,
@@ -17,6 +19,7 @@ from factweave.domain.projects import ProjectName, ProjectNotFoundError, Project
 
 INGEST_UNAVAILABLE_MESSAGE = "Ingest service unavailable"
 IMPORT_INTERRUPTED_MESSAGE = "Import interrupted"
+ORIGINAL_FILE_MISSING_MESSAGE = "Original file missing"
 
 _BYTES_PER_MB = 1024 * 1024
 
@@ -93,15 +96,39 @@ class ImportDocument:
         self._converter = converter
 
     def execute(self, project: ProjectName, document: Document) -> None:
+        if not self._files.exists(project, document.file_name):
+            self._store.fail(project, document.id, ORIGINAL_FILE_MISSING_MESSAGE)
+            return
         content = self._files.read(project, document.file_name)
         try:
-            fragments = self._converter.convert(document.file_name, content)
+            conversion = self._converter.convert(document.file_name, content)
         except ConversionFailedError as error:
             self._store.fail(project, document.id, error.message)
         except ConverterUnavailableError:
             self._store.fail(project, document.id, INGEST_UNAVAILABLE_MESSAGE)
         else:
-            self._store.complete(project, document.id, fragments)
+            self._store.complete(
+                project, document.id, conversion.fragments, conversion.docling_json
+            )
+
+
+class ReimportDocument:
+    """Set an `imported` or `failed` document back to `importing`, without its fragments.
+
+    The caller then runs ImportDocument on the returned document, as after an upload.
+    Raises DocumentNotFoundError or DocumentImportingError.
+    """
+
+    def __init__(self, store: DocumentStore) -> None:
+        self._store = store
+
+    def execute(self, project: ProjectName, document_id: int) -> Document:
+        document = self._store.get(project, document_id)
+        if document is None:
+            raise DocumentNotFoundError(document_id)
+        if document.status is DocumentStatus.IMPORTING:
+            raise DocumentImportingError(document.file_name)
+        return self._store.restart(project, document_id)
 
 
 class MarkInterruptedImports:

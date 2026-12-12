@@ -96,8 +96,17 @@ Every page shares:
   on the first fragments, `Next` on the last ones. A page can hold fewer than 20
   fragments when the text cap of a read is reached (see documents.md).
 - Each fragment shows `#<fragment_id>`, its heading path joined with ` > `,
-  `p. <pages>`, a `truncated` badge when its text is cut, and its text as plain text
-  (line breaks kept, tables as their Markdown source).
+  `p. <pages>`, a `truncated` badge when its text is cut, and its text.
+- A `Rendered` / `Source` switch above the fragments, on `Rendered` when the page
+  opens. Switching keeps the filters and the fragments shown.
+  - `Rendered`: the text is rendered as Markdown (docling writes bold, italics, lists,
+    links and tables in Markdown). Every line break is kept; a number starting a line
+    (`3. `, `3) `) is shown as written, never as a list renumbered from 1; tables,
+    bullet lists and text are separated so a table right under a line still renders
+    as a table. HTML in the text is sanitised by the browser before display, never
+    run.
+  - `Source`: the stored text as plain text, line breaks kept: what the AI client
+    reads.
 - A closed `Docling items` panel under each fragment. Opened, it shows each item of
   the fragment as `<ref> · <label> · p. <pages>` with the item's JSON in a read-only
   JSON editor; a reference missing from the converted document shows

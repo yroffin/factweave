@@ -11,6 +11,7 @@ from nicegui.testing import User, user_simulation
 import factweave.infrastructure.web.document_page as document_page
 from factweave.domain.documents import DocumentFileName, Fragment
 from factweave.domain.projects import ProjectName
+from factweave.infrastructure.web.document_page import markdown_source
 
 pytestmark = pytest.mark.anyio
 
@@ -78,6 +79,12 @@ def texts(user: User, marker: str) -> list[str]:
     return [e.text for e in elements if isinstance(e, ui.label)]
 
 
+def rendered_texts(user: User) -> list[str]:
+    """Markdown sources of the fragments shown, in page order."""
+    elements = sorted(user.find(marker="fragment-markdown").elements, key=lambda e: e.id)
+    return [e.content for e in elements if isinstance(e, ui.markdown)]
+
+
 def json_editors(user: User) -> list[ui.json_editor]:
     try:
         return [e for e in user.find(kind=ui.json_editor).elements]  # type: ignore[misc]
@@ -111,7 +118,7 @@ async def test_header_and_first_fragments(make_ui: MakeUi) -> None:
         await user.should_see("45 fragments · 5 pages", marker="document-facts")
         await user.should_see(shown(1, 20, 45), marker="counter")
         assert count(user, "fragment") == 20
-        assert texts(user, "fragment-text")[:2] == ["text 0", "text 1"]
+        assert rendered_texts(user)[:2] == ["text 0", "text 1"]
         assert texts(user, "fragment-headings")[0] == "Rules"
         assert texts(user, "fragment-pages")[0] == "p. 1"
 
@@ -131,7 +138,7 @@ async def test_next_and_previous(make_ui: MakeUi) -> None:
         assert previous.enabled and not following.enabled
         user.find(marker="previous").click()
         await user.should_see(shown(21, 40, 45), marker="counter")
-        assert texts(user, "fragment-text")[0] == "text 20"
+        assert rendered_texts(user)[0] == "text 20"
 
 
 async def test_outline_filters_by_section(make_ui: MakeUi) -> None:
@@ -143,7 +150,7 @@ async def test_outline_filters_by_section(make_ui: MakeUi) -> None:
         await user.should_see(shown(21, 40, 45), marker="counter")
         user.find(marker="outline-entry", content="Duration (35)").click()
         await user.should_see(shown(1, 20, 35), marker="counter")  # back to the first one
-        assert texts(user, "fragment-text")[0] == "text 10"
+        assert rendered_texts(user)[0] == "text 10"
         user.find(marker="outline-all").click()
         await user.should_see(shown(1, 20, 45), marker="counter")
 
@@ -289,3 +296,74 @@ async def test_a_document_not_imported_shows_its_status(make_ui: MakeUi) -> None
         await user.should_see("Bad PDF", marker="document-error")
         assert count(user, "fragment") == 0
         assert count(user, "view-json") == 0
+
+
+async def test_fragments_are_rendered_as_markdown_by_default(make_ui: MakeUi) -> None:
+    world = make_ui()
+    text = (
+        "3. Duration\n"
+        "**Lots** are:\n"
+        "|   Lot | Amount   |\n"
+        "|-------|----------|\n"
+        "|     1 | 10 000   |\n"
+        "2. DC1 form\n"
+        "3) DUME"
+    )
+    document_id = seed(world, content=[Fragment(0, text, (), (), ())])
+    async with user_simulation(root=world.shell.render) as user:
+        await open_document(user, document_id)
+        mode = next(iter(user.find(marker="text-mode").elements))
+        assert isinstance(mode, ui.toggle)
+        assert mode.value == "Rendered"
+        [element] = [
+            e for e in user.find(marker="fragment-markdown").elements if isinstance(e, ui.markdown)
+        ]
+        assert element.content == markdown_source(text)
+        assert element.extras == ["tables", "break-on-newline"]
+        assert element.props["sanitize"] is True
+        html = element.props["innerHTML"]
+        assert "<strong>Lots</strong>" in html
+        assert "<th>Lot</th>" in html and "<td>10 000</td>" in html
+        assert "<ol" not in html  # 2. and 3) are shown as written
+        assert "2. DC1 form<br />" in html and "3) DUME" in html
+
+
+async def test_line_breaks_are_kept(make_ui: MakeUi) -> None:
+    world = make_ui()
+    document_id = seed(world, content=[Fragment(0, "Rules\nOffers are due", (), (), ())])
+    async with user_simulation(root=world.shell.render) as user:
+        await open_document(user, document_id)
+        [element] = [
+            e for e in user.find(marker="fragment-markdown").elements if isinstance(e, ui.markdown)
+        ]
+        assert "Rules<br />\nOffers are due" in element.props["innerHTML"]
+
+
+async def test_html_in_a_document_stays_sanitised(make_ui: MakeUi) -> None:
+    world = make_ui()
+    text = "Note <img src=x onerror=alert(1)> <script>alert(2)</script>"
+    document_id = seed(world, content=[Fragment(0, text, (), (), ())])
+    async with user_simulation(root=world.shell.render) as user:
+        await open_document(user, document_id)
+        [element] = [
+            e for e in user.find(marker="fragment-markdown").elements if isinstance(e, ui.markdown)
+        ]
+        assert element.props["sanitize"] is True  # the browser strips it before display
+
+
+async def test_source_shows_the_stored_text_and_keeps_the_position(make_ui: MakeUi) -> None:
+    world = make_ui()
+    document_id = seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_document(user, document_id)
+        user.find(marker="next").click()
+        await user.should_see(shown(21, 40, 45), marker="counter")
+        mode = next(iter(user.find(marker="text-mode").elements))
+        mode.value = "Source"  # type: ignore[attr-defined]
+        await user.should_see("text 20", marker="fragment-text")
+        await user.should_see(shown(21, 40, 45), marker="counter")
+        await user.should_not_see(marker="fragment-markdown")
+        mode.value = "Rendered"  # type: ignore[attr-defined]
+        await user.should_see(marker="fragment-markdown")
+        await user.should_not_see(marker="fragment-text")
+        assert rendered_texts(user)[0] == "text 20"

@@ -1,5 +1,6 @@
 """Document page: fragments, outline and docling JSON of a document (spec: docs/specs/ui.md)."""
 
+import re
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -28,6 +29,38 @@ from factweave.domain.documents import (
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 
 ALL_FRAGMENTS = "All fragments"
+RENDERED = "Rendered"
+SOURCE = "Source"
+MARKDOWN_EXTRAS = ["tables", "break-on-newline"]
+_LINE_START_NUMBER = re.compile(r"^(\s*\d+)([.)])(\s)")
+_BULLET = re.compile(r"^\s*[-*+] ")
+
+
+def _line_kind(line: str) -> str:
+    if line.lstrip().startswith("|"):
+        return "table"
+    return "bullet" if _BULLET.match(line) else "text"
+
+
+def markdown_source(text: str) -> str:
+    """Prepare a fragment's text for Markdown rendering, keeping it as docling wrote it.
+
+    - A number starting a line (`3. `, `3) `) is escaped: Markdown would otherwise turn
+      it into a list numbered from 1, and article numbers matter.
+    - A blank line separates tables, bullet lists and text: docling puts a table right
+      under the heading line, where Markdown would not see it as a table.
+    """
+    lines: list[str] = []
+    previous_kind: str | None = None
+    for line in text.split("\n"):
+        kind = _line_kind(line)
+        if previous_kind is not None and kind != previous_kind:
+            lines.append("")
+        lines.append(_LINE_START_NUMBER.sub(r"\1\\\2\3", line))
+        previous_kind = kind
+    return "\n".join(lines)
+
+
 SELECTED = "bg-primary text-white"
 _READ_ONLY_TREE = {"readOnly": True, "mode": "tree", "mainMenuBar": False}
 
@@ -55,6 +88,7 @@ class _View:
     page: int | None = None
     offset: int = 0
     next_offset: int | None = None
+    rendered: bool = True
     previous_offsets: list[int] = field(default_factory=list)
     """Offsets of the pages shown before: a page can be short (text cap)."""
 
@@ -148,6 +182,8 @@ class DocumentPage:
                     .mark("page-filter")
                 )
                 page_input.set_visibility(document.page_count > 0)
+                text_mode = ui.toggle([RENDERED, SOURCE], value=RENDERED).props("dense")
+                text_mode.mark("text-mode")
                 with ui.row().classes("items-center"):
                     previous_button = ui.button("Previous").props("flat").mark("previous")
                     counter = ui.label().mark("counter")
@@ -170,7 +206,7 @@ class DocumentPage:
             fragment_column.clear()
             with fragment_column:
                 for fragment in page.fragments:
-                    self._fragment(project, document, fragment)
+                    self._fragment(project, document, fragment, rendered=view.rendered)
 
         def go_next() -> None:
             if view.next_offset is not None:
@@ -198,6 +234,11 @@ class DocumentPage:
             view.page = int(page_input.value) if page_input.value else None
             from_start()
 
+        def on_text_mode() -> None:
+            view.rendered = text_mode.value == RENDERED
+            show()  # same filters, same fragments
+
+        text_mode.on_value_change(on_text_mode)
         previous_button.on_click(go_previous)
         next_button.on_click(go_next)
         page_input.on_value_change(on_page)
@@ -215,7 +256,14 @@ class DocumentPage:
                 button.mark("outline-entry").on_click(partial(select, heading, button))
         from_start()
 
-    def _fragment(self, project: ProjectName, document: Document, fragment: FragmentView) -> None:
+    def _fragment(
+        self,
+        project: ProjectName,
+        document: Document,
+        fragment: FragmentView,
+        *,
+        rendered: bool,
+    ) -> None:
         with ui.card().classes("w-full").mark("fragment"):
             with ui.row().classes("items-baseline gap-3 text-sm text-grey-8"):
                 ui.label(f"#{fragment.id}").classes("font-mono").mark("fragment-id")
@@ -226,9 +274,15 @@ class DocumentPage:
                     ui.label(f"p. {pages}").mark("fragment-pages")
                 if fragment.truncated:
                     ui.badge("truncated", color="warning").mark("truncated")
-            ui.label(fragment.text).classes("whitespace-pre-wrap font-mono text-sm").mark(
-                "fragment-text"
-            )
+            if rendered:
+                # sanitize=True: HTML found in a document is never run in the browser
+                ui.markdown(
+                    markdown_source(fragment.text), extras=MARKDOWN_EXTRAS, sanitize=True
+                ).classes("w-full").mark("fragment-markdown")
+            else:
+                ui.label(fragment.text).classes("whitespace-pre-wrap font-mono text-sm").mark(
+                    "fragment-text"
+                )
             panel = ui.expansion("Docling items").classes("w-full").mark("docling-items")
             loaded = False
 

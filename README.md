@@ -44,19 +44,21 @@ requirements.txt       <- generated from uv.lock, used by the Dockerfile; never 
 docker-compose.yml     <- services `core` and `ingest`
 Dockerfile             <- image of `core` (pip install -r requirements.txt)
 src/factweave/         <- domain, application, infrastructure, main.py (ADR 0002)
-tests/                 <- one folder per layer, plus architecture/
+tests/                 <- one folder per layer, plus architecture/ and support/ (fakes)
 .env.example           <- every environment variable, with defaults or CHANGE_ME
 docs/
   specs/               <- current truth, one spec per domain
     configuration.md
+    documents.md
     projects.md
     ui.md
   decisions/           <- short ADRs, never edited, only superseded
     0001-architecture.md
     0002-python-clean-architecture.md
     0003-no-secrets-in-versioned-files.md
+    0004-sqlite-schema-versioning.md
   changes/             <- one file per iteration in progress
-    0001-skeleton.md
+    NNNN-<short-name>.md
 ```
 
 ## Iteration loop

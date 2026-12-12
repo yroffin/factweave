@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,3 +13,4 @@ class Settings(BaseSettings):
 
     projects_dir: Path = Path("./projects")
     ingest_url: str = "http://localhost:5001"
+    max_upload_mb: int = Field(default=100, gt=0)

@@ -37,6 +37,14 @@ class ProjectAlreadyExistsError(Exception):
         self.name = name
 
 
+class ProjectNotFoundError(Exception):
+    """No project with this name."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"Project {name} not found")
+        self.name = name
+
+
 class ProjectRepository(Protocol):
     """Where projects are stored."""
 

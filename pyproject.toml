@@ -48,7 +48,7 @@ packages = ["factweave"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests/support"]
 
 # ---------------------------------------------------------------- import-linter
 # ADR 0002. Contracts cover whole layers: a new feature needs no change here.

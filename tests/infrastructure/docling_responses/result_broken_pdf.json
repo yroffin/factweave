@@ -1,0 +1,30 @@
+{
+ "chunks": [],
+ "documents": [
+  {
+   "kind": "ExportResult",
+   "content": {
+    "filename": "broken.pdf",
+    "md_content": null,
+    "json_content": null,
+    "html_content": null,
+    "text_content": null,
+    "doctags_content": null,
+    "doclang_content": null
+   },
+   "status": "failure",
+   "errors": [
+    {
+     "component_type": "user_input",
+     "module_name": "",
+     "error_message": "docling-parse could not load document 0000000000000000000000000000000000000000000000000000000000000000: Failed to load document with key key=0000000000000000000000000000000000000000000000000000000000000000: parsing of key=0000000000000000000000000000000000000000000000000000000000000000 from bytesio: unable to find trailer dictionary while recovering damaged file",
+     "category": "backend_failure",
+     "page_no": null
+    }
+   ],
+   "timings": {},
+   "confidence": null
+  }
+ ],
+ "processing_time": 0.0035786639928119257
+}

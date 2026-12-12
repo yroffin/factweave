@@ -1,4 +1,5 @@
 import pytest
+from fakes import InMemoryProjectRepository
 
 from factweave.application.projects import CreateProject, ListProjects
 from factweave.domain.projects import (
@@ -6,20 +7,6 @@ from factweave.domain.projects import (
     ProjectAlreadyExistsError,
     ProjectName,
 )
-
-
-class InMemoryProjectRepository:
-    def __init__(self, *names: str) -> None:
-        self.names = [ProjectName(n) for n in names]
-
-    def list_names(self) -> list[ProjectName]:
-        return list(self.names)
-
-    def exists(self, name: ProjectName) -> bool:
-        return name in self.names
-
-    def create(self, name: ProjectName) -> None:
-        self.names.append(name)
 
 
 def test_list_projects_is_sorted_by_name() -> None:

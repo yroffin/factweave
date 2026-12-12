@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from factweave.infrastructure.settings import Settings
 
@@ -30,3 +31,19 @@ def test_dotenv_file_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.delenv("PROJECTS_DIR", raising=False)
     (tmp_path / ".env").write_text("PROJECTS_DIR=/from/dotenv\n")
     assert Settings().projects_dir == Path("/from/dotenv")
+
+
+def test_max_upload_mb_defaults_to_100(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("MAX_UPLOAD_MB", raising=False)
+    assert Settings().max_upload_mb == 100
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "lots"])
+def test_invalid_max_upload_mb_stops_startup_naming_the_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MAX_UPLOAD_MB", value)
+    with pytest.raises(ValidationError, match="max_upload_mb"):
+        Settings()

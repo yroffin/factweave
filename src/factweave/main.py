@@ -5,15 +5,40 @@ Run with: uvicorn factweave.main:build_app --factory --host 0.0.0.0 --port 9000
 
 from fastapi import FastAPI
 
+from factweave.application.documents import (
+    ImportDocument,
+    ListDocuments,
+    MarkInterruptedImports,
+    OpenProject,
+    UploadDocument,
+)
 from factweave.application.projects import CreateProject, ListProjects
+from factweave.infrastructure.docling_serve import DoclingServeConverter
+from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles, SystemClock
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
 from factweave.infrastructure.settings import Settings
-from factweave.infrastructure.web.app import create_app
+from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
+from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.home_page import HomePage
+from factweave.infrastructure.web.project_page import ProjectPage
 
 
 def build_app() -> FastAPI:
     settings = Settings()
-    repository = FileSystemProjectRepository(settings.projects_dir)
-    home_page = HomePage(ListProjects(repository), CreateProject(repository))
-    return create_app(home_page)
+    projects = FileSystemProjectRepository(settings.projects_dir)
+    store = SqliteDocumentStore(settings.projects_dir)
+    files = FileSystemDocumentFiles(settings.projects_dir)
+    converter = DoclingServeConverter(settings.ingest_url)
+
+    home_page = HomePage(ListProjects(projects), CreateProject(projects))
+    project_page = ProjectPage(
+        OpenProject(projects),
+        ListDocuments(store),
+        UploadDocument(projects, store, files, SystemClock(), settings.max_upload_mb),
+        ImportDocument(store, files, converter),
+        settings.max_upload_mb,
+    )
+    return create_app(
+        Shell(home_page, project_page),
+        on_startup=MarkInterruptedImports(projects, store).execute,
+    )

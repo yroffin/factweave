@@ -17,9 +17,6 @@ class HomePage:
         self._create_project = create_project
 
     def render(self) -> None:
-        with ui.header():
-            ui.link("factweave", "/").classes("text-white text-xl no-underline")
-
         with ui.column().classes("w-full max-w-xl mx-auto"):
             ui.label("Projects").classes("text-2xl")
             project_list = ui.column().mark("project-list")
@@ -41,7 +38,7 @@ class HomePage:
             if not names:
                 ui.label(NO_PROJECT_MESSAGE)
             for name in names:
-                ui.label(str(name)).mark("project")
+                ui.link(str(name), f"/projects/{name}").mark("project")
 
     def _submit(self, name_input: ui.input, project_list: ui.column) -> None:
         raw_name = name_input.value

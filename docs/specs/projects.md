@@ -8,7 +8,9 @@ per project (ADR 0001); nothing is shared between projects.
 - All projects live under the folder `PROJECTS_DIR`.
 - A project is a sub-folder `PROJECTS_DIR/<name>/`. Its name is the folder name.
 - A project folder contains:
-  - `files/`: the imported source documents.
+  - `files/`: the original files of its documents;
+  - `db.sqlite`: its documents and fragments, created on the first upload
+    (see documents.md).
 - `core` is the only service that writes to `PROJECTS_DIR`.
 
 ## Project name

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from factweave.domain.documents import (
     Conversion,
     ConversionFailedError,
+    ConversionProgress,
     ConverterUnavailableError,
     DocumentFileName,
     Fragment,
@@ -32,12 +33,26 @@ IMPORT_OPTIONS = {
 }
 # docling reports these document statuses; anything else means no usable chunks.
 _USABLE_STATUSES = {"success", "partial_success"}
+DEFAULT_TIMEOUT_MINUTES = 30
+# ingest stops converting this long after core gave up: docling-serve cannot cancel a
+# task, so it would otherwise keep the queue busy. core never reads that partial result.
+INGEST_TIMEOUT_MARGIN_SECONDS = 60
+TIMED_OUT_MESSAGE = "Import timed out after {minutes} min"
 
 
 class _Task(BaseModel):
     task_id: str
     task_status: str
+    task_position: int | None = None
     error_message: str | None = None
+
+
+class _NoProgress:
+    def waiting(self, queue_position: int | None) -> None:
+        pass
+
+    def converting(self) -> None:
+        pass
 
 
 class _Error(BaseModel):
@@ -73,17 +88,33 @@ class DoclingServeConverter:
         base_url: str,
         *,
         poll_interval: float = 1.0,
+        timeout_minutes: int = DEFAULT_TIMEOUT_MINUTES,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._client = httpx.Client(base_url=base_url, timeout=60, transport=transport)
         self._poll_interval = poll_interval
+        self._timeout_minutes = timeout_minutes
         self._sleep = sleep
+        self._clock = clock
 
-    def convert(self, file_name: DocumentFileName, content: bytes) -> Conversion:
+    @property
+    def submit_options(self) -> dict[str, str]:
+        """IMPORT_OPTIONS and the time limit given to ingest, in seconds."""
+        ingest_timeout = self._timeout_minutes * 60 + INGEST_TIMEOUT_MARGIN_SECONDS
+        return IMPORT_OPTIONS | {"convert_document_timeout": str(ingest_timeout)}
+
+    def convert(
+        self,
+        file_name: DocumentFileName,
+        content: bytes,
+        progress: ConversionProgress | None = None,
+    ) -> Conversion:
+        deadline = self._clock() + self._timeout_minutes * 60
         try:
             task = self._submit(file_name, content)
-            self._wait(task)
+            self._wait(task, progress or _NoProgress(), deadline)
             result = self._result(task)
         except httpx.TransportError as error:
             raise ConverterUnavailableError from error
@@ -91,22 +122,31 @@ class DoclingServeConverter:
 
     def _submit(self, file_name: DocumentFileName, content: bytes) -> _Task:
         response = self._client.post(
-            SUBMIT_PATH, files={"files": (file_name.value, content)}, data=IMPORT_OPTIONS
+            SUBMIT_PATH, files={"files": (file_name.value, content)}, data=self.submit_options
         )
         self._raise_for_status(response)
         return _Task.model_validate_json(response.content)
 
-    def _wait(self, task: _Task) -> None:
+    def _wait(self, task: _Task, progress: ConversionProgress, deadline: float) -> None:
+        """Poll until docling is done; past the deadline, give up without the result."""
+        started = False
         while True:
             response = self._client.get(f"/v1/status/poll/{task.task_id}")
             if response.status_code == httpx.codes.NOT_FOUND:
                 raise ConverterUnavailableError  # ingest restarted and lost the task
             self._raise_for_status(response)
             status = _Task.model_validate_json(response.content)
+            if status.task_status == "pending":
+                progress.waiting(status.task_position)
+            elif not started:  # also when the first poll finds the task already done
+                progress.converting()
+                started = True
             if status.task_status == "success":
                 return
             if status.task_status == "failure":
                 raise ConversionFailedError(status.error_message or "Conversion failed")
+            if self._clock() >= deadline:
+                raise ConversionFailedError(TIMED_OUT_MESSAGE.format(minutes=self._timeout_minutes))
             self._sleep(self._poll_interval)
 
     def _result(self, task: _Task) -> _ChunkResult:

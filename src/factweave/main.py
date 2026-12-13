@@ -17,6 +17,7 @@ from factweave.application.documents import (
     UploadDocument,
 )
 from factweave.application.locks import ProjectLocks
+from factweave.application.progress import ImportProgressBoard
 from factweave.application.projects import (
     CreateProject,
     DeleteProject,
@@ -42,7 +43,10 @@ def build_app() -> FastAPI:
     projects = FileSystemProjectRepository(settings.projects_dir)
     store = SqliteDocumentStore(settings.projects_dir)
     files = FileSystemDocumentFiles(settings.projects_dir)
-    converter = WordNormalizingConverter(DoclingServeConverter(settings.ingest_url))
+    converter = WordNormalizingConverter(
+        DoclingServeConverter(settings.ingest_url, timeout_minutes=settings.import_timeout_min)
+    )
+    board = ImportProgressBoard(SystemClock())  # where running imports stand
 
     home_page = HomePage(ListProjects(projects), CreateProject(projects))
     locks = ProjectLocks()  # one per core: uploads, re-imports and deletions take it
@@ -53,10 +57,11 @@ def build_app() -> FastAPI:
             upload_document=UploadDocument(
                 projects, store, files, SystemClock(), settings.max_upload_mb, locks
             ),
-            import_document=ImportDocument(store, files, converter),
+            import_document=ImportDocument(store, files, converter, board),
             reimport_document=ReimportDocument(store, locks),
             delete_document=DeleteDocument(store, files, locks),
             delete_project=DeleteProject(projects, store, locks),
+            import_progress=board,
         ),
         settings.max_upload_mb,
     )

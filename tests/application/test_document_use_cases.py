@@ -7,6 +7,7 @@ from fakes import (
     InMemoryDocumentFiles,
     InMemoryDocumentStore,
     InMemoryProjectRepository,
+    ManualClock,
     sample_fragments,
 )
 
@@ -22,6 +23,7 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
+from factweave.application.progress import ImportProgressBoard
 from factweave.domain.documents import (
     ConversionFailedError,
     ConverterUnavailableError,
@@ -50,9 +52,11 @@ class World:
         self.upload = UploadDocument(
             self.projects, self.store, self.files, FixedClock(), max_upload_mb
         )
+        self.clock = ManualClock()
+        self.board = ImportProgressBoard(self.clock)
 
     def importer(self, converter: FakeConverter) -> ImportDocument:
-        return ImportDocument(self.store, self.files, converter)
+        return ImportDocument(self.store, self.files, converter, self.board)
 
     def nothing_written(self) -> bool:
         return self.store.documents == {} and self.files.files == {}

@@ -56,8 +56,15 @@ Every page shares:
 
 ### Document list
 - One row per document, in import order: file name, status (`importing`,
-  `imported`, `failed`), `<n> fragments` when imported, the error message when
-  failed. The file name of an `imported` document links to its document page.
+  `imported`, `failed`), `<n> fragments` when imported, followed by
+  ` · <conversion duration>` when the document has durations (see documents.md,
+  Durations), the error message when failed. The file name of an `imported` document
+  links to its document page.
+- After `importing`, the stage of the import when `core` knows it (see documents.md,
+  Progress): `sending`, `waiting (position <n>) · <elapsed>` (`waiting · <elapsed>`
+  without position), `converting · <elapsed>`, `storing`.
+- Durations are written `<s> s` under a minute, `<m> min <s> s` under an hour,
+  `<h> h <m> min` beyond.
 - A `Re-import` button on each `imported` or `failed` document (see documents.md,
   Re-import). Pressing it shows the document `importing` at once; the import runs in
   the background, like an upload. An error (document already importing or gone) is
@@ -71,8 +78,8 @@ Every page shares:
   open on it shows `Document <id> not found` when reloaded.
 - Deletions run off the NiceGUI event loop.
 - With no document, shows `No document yet.`.
-- The list refreshes by itself every second when a document changes, in every open
-  page.
+- The list refreshes by itself every second when a row changes (a status, a count,
+  a stage or its elapsed time), in every open page.
 
 ### Upload
 - An upload control `Add a document`; the upload starts as soon as a file is chosen.
@@ -89,7 +96,8 @@ Every page shares:
 - An unknown project shows `Project <name> not found`; an unknown or invalid
   document id shows `Document <id> not found`.
 - Header: the file name as title, then `<n> fragments`, followed by `· <n> pages`
-  when the document has pages.
+  when the document has pages, then `· converted in <duration>` when it has durations,
+  with `, waited <duration>` when the wait is 1 s or more.
 - A document not `imported` shows its status and its error message, and nothing else.
 
 ### Docling JSON
@@ -135,5 +143,5 @@ Every page shares:
 - Reading the converted document never runs on the NiceGUI event loop.
 
 ## Configuration
-- `PROJECTS_DIR` (default `./projects`) and `MAX_UPLOAD_MB` (default `100`): see
-  configuration.md.
+- `PROJECTS_DIR` (default `./projects`), `MAX_UPLOAD_MB` (default `100`) and
+  `IMPORT_TIMEOUT_MIN` (default `30`): see configuration.md.

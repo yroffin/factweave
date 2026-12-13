@@ -47,3 +47,29 @@ def test_invalid_max_upload_mb_stops_startup_naming_the_variable(
     monkeypatch.setenv("MAX_UPLOAD_MB", value)
     with pytest.raises(ValidationError, match="max_upload_mb"):
         Settings()
+
+
+def test_import_timeout_defaults_to_30_minutes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("IMPORT_TIMEOUT_MIN", raising=False)
+    assert Settings().import_timeout_min == 30
+
+
+def test_import_timeout_is_read_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("IMPORT_TIMEOUT_MIN", "45")
+    assert Settings().import_timeout_min == 45
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "lots"])
+def test_invalid_import_timeout_stops_startup_naming_the_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("IMPORT_TIMEOUT_MIN", value)
+    with pytest.raises(ValidationError, match="import_timeout_min"):
+        Settings()

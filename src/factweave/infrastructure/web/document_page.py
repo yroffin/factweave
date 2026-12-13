@@ -27,6 +27,7 @@ from factweave.domain.documents import (
     FragmentFilter,
 )
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
+from factweave.infrastructure.web.durations import format_duration
 
 ALL_FRAGMENTS = "All fragments"
 RENDERED = "Rendered"
@@ -128,6 +129,10 @@ class DocumentPage:
         facts = f"{document.fragment_count} fragments"
         if document.page_count:
             facts += f" · {document.page_count} pages"
+        if document.durations is not None:
+            facts += f" · converted in {format_duration(document.durations.converted_seconds)}"
+            if document.durations.waited_seconds >= 1:
+                facts += f", waited {format_duration(document.durations.waited_seconds)}"
         ui.label(facts).mark("document-facts")
         if document.status is not DocumentStatus.IMPORTED:
             return

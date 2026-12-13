@@ -25,7 +25,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from xml.etree import ElementTree as ET
 
-from factweave.domain.documents import Conversion, DocumentConverter, DocumentFileName
+from factweave.domain.documents import (
+    Conversion,
+    ConversionProgress,
+    DocumentConverter,
+    DocumentFileName,
+)
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 W = f"{{{W_NS}}}"
@@ -51,10 +56,15 @@ class WordNormalizingConverter:
     def __init__(self, converter: DocumentConverter) -> None:
         self._converter = converter
 
-    def convert(self, file_name: DocumentFileName, content: bytes) -> Conversion:
+    def convert(
+        self,
+        file_name: DocumentFileName,
+        content: bytes,
+        progress: ConversionProgress | None = None,
+    ) -> Conversion:
         if file_name.value.lower().endswith(".docx"):
             content = normalize_docx(content)
-        return self._converter.convert(file_name, content)
+        return self._converter.convert(file_name, content, progress)
 
 
 def normalize_docx(content: bytes) -> bytes:

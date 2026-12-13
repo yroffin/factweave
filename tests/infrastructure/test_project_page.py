@@ -1,5 +1,7 @@
 import sqlite3
+import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import pytest
 from conftest import UiWorld
@@ -8,12 +10,20 @@ from nicegui import ui
 from nicegui.elements.upload_files import SmallFileUpload
 from nicegui.testing import User, user_simulation
 
-from factweave.domain.documents import ConversionFailedError, ConverterUnavailableError
+from factweave.domain.documents import (
+    ConversionFailedError,
+    ConversionProgress,
+    ConverterUnavailableError,
+    DocumentFileName,
+)
+from factweave.domain.projects import ProjectName
 from factweave.infrastructure.web.project_page import NO_DOCUMENT_MESSAGE
 
 pytestmark = pytest.mark.anyio
 
 MakeUi = Callable[..., UiWorld]
+DEMO = ProjectName("demo")
+NOW = datetime(2026, 12, 12, tzinfo=UTC)
 
 
 def demo_project(world: UiWorld) -> None:
@@ -316,3 +326,70 @@ async def test_delete_project_with_a_document_importing_is_refused(make_ui: Make
     finally:
         converter.gate.set()
     assert (world.root / "demo" / "files" / "held.pdf").exists()
+
+
+async def test_an_importing_row_shows_its_stage_and_elapsed_time(make_ui: MakeUi) -> None:
+    converter = FakeConverter()
+    converter.gate.clear()
+    world = make_ui(converter)
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF-1.7")
+        await wait_for(user, "sending", marker="import-stage")
+        assert labels(user, "status-importing") == ["importing"]
+        converter.gate.set()
+        await wait_for(user, "imported", marker="status-imported")
+
+
+async def test_the_stage_updates_while_the_import_runs(make_ui: MakeUi) -> None:
+    converter = FakeConverter()
+    world = make_ui(converter)
+    started = threading.Event()
+
+    def wait_then_convert(progress: ConversionProgress) -> None:
+        progress.waiting(2)
+        started.wait(timeout=10)
+        progress.converting()
+
+    converter.steps.append(wait_then_convert)
+    converter.gate.clear()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF-1.7")
+        await wait_for(user, "waiting (position 2) · 0 s", marker="import-stage")
+        world.clock.advance(12)
+        await wait_for(user, "waiting (position 2) · 12 s", marker="import-stage")
+        started.set()
+        await wait_for(user, "converting · 0 s", marker="import-stage")
+        world.clock.advance(192)
+        await wait_for(user, "converting · 3 min 12 s", marker="import-stage")
+        world.clock.advance(1)
+        converter.gate.set()
+        await wait_for(user, "imported", marker="status-imported")
+        await user.should_see("2 fragments · 3 min 13 s", marker="fragment-count")
+        await user.should_not_see(marker="import-stage")
+
+
+async def test_an_importing_document_without_known_stage_shows_importing(
+    make_ui: MakeUi,
+) -> None:
+    world = make_ui()
+    demo_project(world)
+    world.store.add(DEMO, DocumentFileName("other.pdf"), NOW)  # importing elsewhere
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await user.should_see("importing", marker="status-importing")
+        await user.should_not_see(marker="import-stage")
+
+
+async def test_a_document_imported_without_durations_shows_none(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    document = world.store.add(DEMO, DocumentFileName("old.pdf"), NOW)
+    world.store.complete(DEMO, document.id, sample_fragments(2), "{}")
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await user.should_see("imported", marker="status-imported")
+        assert labels(user, "fragment-count") == ["2 fragments"]

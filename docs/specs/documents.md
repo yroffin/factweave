@@ -39,12 +39,46 @@ that facts cite, through their `fragment_id`.
     longer passage or table is split into several chunks;
   - `chunking_merge_peers=false`: small successive chunks under the same headings are
     kept apart, so a fragment stays a precise unit to cite.
+  - `convert_document_timeout`: the time limit (below) plus 60 s, in seconds.
 - Each chunk becomes one fragment, in docling's order.
 - The converted document (DoclingDocument JSON, `json_content`) is stored as docling
   returns it. Figure images are not in it (placeholders). A result without a
   converted document fails with `ingest returned no converted document`.
-- The fragments, the converted document and the `imported` status are stored in one
-  transaction.
+- The fragments, the converted document, the durations and the `imported` status are
+  stored in one transaction.
+
+### Progress
+While a document is `importing`, `core` knows its stage, in memory only (never in the
+database; after a restart the import is `Import interrupted`, see Statuses):
+
+| Stage        | From                                                          |
+|--------------|---------------------------------------------------------------|
+| `sending`    | the start of the import: Word normalization, file sent        |
+| `waiting`    | docling answers `pending`, with its `task_position` if any     |
+| `converting` | docling answers anything else (`started`, or already done)    |
+| `storing`    | the result is read; the fragments are being stored            |
+
+- Each stage has the time elapsed since it started, measured by `core`. A new queue
+  position keeps the start of `waiting`.
+- The stage is forgotten when the import ends, `imported` or `failed`. A document
+  `importing` with no stage known has none.
+
+### Time limit
+- `IMPORT_TIMEOUT_MIN` (see configuration.md) limits the time from the submission to
+  `ingest` until docling's answer `success` or `failure`; the queue wait counts.
+- Past the limit, `core` stops polling, never reads the result, and the import ends
+  `failed` with `Import timed out after <n> min`.
+- docling-serve cannot cancel a task: `convert_document_timeout` makes `ingest` stop
+  converting 60 s after `core` gave up, so it does not keep its queue busy.
+
+### Durations
+- When a document becomes `imported`, two durations are stored with it, in whole
+  seconds:
+  - the wait: from the submission until docling was first seen converting;
+  - the conversion: from then until docling's result was read.
+- A stage that was never seen takes no time.
+- A re-import clears the durations, and the import that follows stores its own.
+- A failed import has none. Documents imported before durations were kept have none.
 
 ### Word documents
 `core` rewrites `word/document.xml` and `word/styles.xml` of a copy so that docling
@@ -90,7 +124,7 @@ sees the numbers and the structure a reader sees (ADR 0007):
 - An `imported` or `failed` document can be re-imported; a document `importing`
   cannot (`Document <file name> is already importing`).
 - In one transaction, the document goes back to `importing`, without error, and its
-  fragments and converted document are deleted. The file kept in `files/` is then
+  fragments, converted document and durations are deleted. The file kept in `files/` is then
   imported again in the background, as after an upload.
 - The document keeps its id and file name. Its new fragments get new `fragment_id`s;
   the deleted ones are never given again.
@@ -130,6 +164,7 @@ Error messages of a failed import:
 - `ingest` could not be reached, answered with a server error (HTTP 5xx), or lost the
   task: `Ingest service unavailable`;
 - the original file is no longer in `files/`: `Original file missing`;
+- the import went past the time limit: `Import timed out after <n> min`;
 - `core` stopped during the import: `Import interrupted`. At startup, every document
   still `importing` in any project is marked failed this way.
 
@@ -193,10 +228,13 @@ is not.
   (one converted document per imported document).
 - The database is created on the first upload of the project, never just to read.
 - Schema versioned with `PRAGMA user_version` (ADR 0004). An older database is
-  upgraded when it is opened, before foreign keys are enforced. Version 2 adds
-  `docling_document`; documents imported before have no converted document until they
-  are re-imported. Versions 2 and 3 rebuild `fragment` and `document` with
-  AUTOINCREMENT, keeping their ids: an id is never given again.
+  upgraded when it is opened, before foreign keys are enforced. Each migration takes
+  the write lock and reads the version again under it, so two connections opening the
+  database together apply it once. Version 2 adds `docling_document`; documents
+  imported before have no converted document until they are re-imported. Versions 2
+  and 3 rebuild `fragment` and `document` with AUTOINCREMENT, keeping their ids: an id
+  is never given again. Version 4 adds the durations to `document`
+  (`waited_seconds`, `converted_seconds`, empty until imported).
 - A database newer than `core` is refused with
   `<path> has schema version <n>; this core knows up to <m>`. As every project
   database is opened at startup (see Statuses), `core` then does not start.

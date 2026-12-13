@@ -19,6 +19,7 @@ from factweave.domain.documents import (
     Fragment,
     FragmentFilter,
     FragmentLocation,
+    ImportDurations,
     StoredFragment,
 )
 from factweave.domain.projects import ProjectName
@@ -94,11 +95,17 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "DROP TABLE document",
         "ALTER TABLE document_v3 RENAME TO document",
     ),
+    (
+        # How long the import took, in whole seconds; NULL until imported.
+        "ALTER TABLE document ADD COLUMN waited_seconds INTEGER",
+        "ALTER TABLE document ADD COLUMN converted_seconds INTEGER",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 
 _DOCUMENT_COLUMNS = """
-    d.id, d.file_name, d.status, d.error, d.imported_at,
+    d.id, d.file_name, d.status, d.error, d.imported_at, d.waited_seconds,
+    d.converted_seconds,
     (SELECT COUNT(*) FROM fragment f WHERE f.document_id = d.id),
     (SELECT COALESCE(MAX(p.value), 0) FROM fragment f, json_each(f.pages) p
      WHERE f.document_id = d.id)
@@ -112,8 +119,9 @@ def _document(row: tuple[Any, ...]) -> Document:
         status=DocumentStatus(row[2]),
         error=row[3],
         imported_at=datetime.fromisoformat(row[4]),
-        fragment_count=row[5],
-        page_count=row[6],
+        fragment_count=row[7],
+        page_count=row[8],
+        durations=None if row[5] is None or row[6] is None else ImportDurations(row[5], row[6]),
     )
 
 
@@ -137,17 +145,29 @@ class SchemaTooNewError(Exception):
         )
 
 
+def _version(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA user_version").fetchone()[0])
+
+
 def migrate(connection: sqlite3.Connection, path: Path) -> None:
-    """Apply every migration above the stored version, one transaction each."""
-    version: int = connection.execute("PRAGMA user_version").fetchone()[0]
+    """Apply every migration above the stored version, one transaction each.
+
+    Each migration takes the write lock and reads the version again under it: another
+    connection (a page reading while an upload creates the database) may have applied
+    it meanwhile.
+    """
+    version = _version(connection)
     if version > SCHEMA_VERSION:
         raise SchemaTooNewError(path, version)
-    for number in range(version + 1, SCHEMA_VERSION + 1):
-        connection.execute("BEGIN")
+    while version < SCHEMA_VERSION:
+        connection.execute("BEGIN IMMEDIATE")
         try:
-            for statement in MIGRATIONS[number - 1]:
-                connection.execute(statement)
-            connection.execute(f"PRAGMA user_version = {number}")
+            version = _version(connection)
+            if version < SCHEMA_VERSION:
+                for statement in MIGRATIONS[version]:
+                    connection.execute(statement)
+                version += 1
+                connection.execute(f"PRAGMA user_version = {version}")
         except BaseException:
             connection.execute("ROLLBACK")
             raise
@@ -301,6 +321,7 @@ class SqliteDocumentStore:
         document_id: int,
         fragments: Sequence[Fragment],
         docling_json: str,
+        durations: ImportDurations | None = None,
     ) -> None:
         with self._transaction(project) as connection:
             connection.executemany(
@@ -325,8 +346,17 @@ class SqliteDocumentStore:
                 (document_id, docling_json),
             )
             connection.execute(
-                "UPDATE document SET status = ?, error = NULL WHERE id = ?",
-                (DocumentStatus.IMPORTED.value, document_id),
+                """
+                UPDATE document SET status = ?, error = NULL, waited_seconds = ?,
+                    converted_seconds = ?
+                WHERE id = ?
+                """,
+                (
+                    DocumentStatus.IMPORTED.value,
+                    None if durations is None else durations.waited_seconds,
+                    None if durations is None else durations.converted_seconds,
+                    document_id,
+                ),
             )
 
     def docling_json(self, project: ProjectName, document_id: int) -> str | None:
@@ -360,7 +390,11 @@ class SqliteDocumentStore:
             connection.execute("DELETE FROM fragment WHERE document_id = ?", (document_id,))
             connection.execute("DELETE FROM docling_document WHERE document_id = ?", (document_id,))
             connection.execute(
-                "UPDATE document SET status = ?, error = NULL WHERE id = ?",
+                """
+                UPDATE document SET status = ?, error = NULL, waited_seconds = NULL,
+                    converted_seconds = NULL
+                WHERE id = ?
+                """,
                 (DocumentStatus.IMPORTING.value, document_id),
             )
             row = connection.execute(

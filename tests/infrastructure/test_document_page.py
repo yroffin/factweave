@@ -367,3 +367,41 @@ async def test_source_shows_the_stored_text_and_keeps_the_position(make_ui: Make
         await user.should_see(marker="fragment-markdown")
         await user.should_not_see(marker="fragment-text")
         assert rendered_texts(user)[0] == "text 20"
+
+
+async def test_the_header_shows_how_long_the_import_took(make_ui: MakeUi) -> None:
+    world = make_ui()
+    document_id = seed(world)
+    with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
+        db.execute(
+            "UPDATE document SET waited_seconds = 12, converted_seconds = 313 WHERE id = ?",
+            (document_id,),
+        )
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open(f"/projects/demo/documents/{document_id}")
+        await user.should_see(
+            "45 fragments · 5 pages · converted in 5 min 13 s, waited 12 s",
+            marker="document-facts",
+        )
+
+
+async def test_a_wait_under_a_second_is_not_shown(make_ui: MakeUi) -> None:
+    world = make_ui()
+    document_id = seed(world)
+    with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
+        db.execute(
+            "UPDATE document SET waited_seconds = 0, converted_seconds = 45 WHERE id = ?",
+            (document_id,),
+        )
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open(f"/projects/demo/documents/{document_id}")
+        assert texts(user, "document-facts") == ["45 fragments · 5 pages · converted in 45 s"]
+
+
+async def test_a_document_without_durations_shows_none_in_the_header(make_ui: MakeUi) -> None:
+    world = make_ui()
+    document_id = seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open(f"/projects/demo/documents/{document_id}")
+        await user.should_see("45 fragments", marker="document-facts")
+        assert texts(user, "document-facts") == ["45 fragments · 5 pages"]

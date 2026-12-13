@@ -37,7 +37,10 @@ def recorded(name: str, status: int = 200) -> httpx.Response:
     return httpx.Response(status, content=(RESPONSES / name).read_bytes())
 
 
-def docling(result: str, polls: tuple[str, ...] = ("poll_success.json",)) -> Handler:
+Poll = str | dict[str, object]  # a recorded response file, or a body built by a test
+
+
+def docling(result: str, polls: tuple[Poll, ...] = ("poll_success.json",)) -> Handler:
     """A docling-serve that accepts the task, answers the polls in order, then the result."""
     remaining = list(polls)
     submitted.clear()
@@ -49,7 +52,8 @@ def docling(result: str, polls: tuple[str, ...] = ("poll_success.json",)) -> Han
             submitted.append(request)
             return recorded("submit.json")
         if path == f"/v1/status/poll/{TASK_ID}":
-            return recorded(remaining.pop(0))
+            answer = remaining.pop(0)
+            return recorded(answer) if isinstance(answer, str) else httpx.Response(200, json=answer)
         if path == f"/v1/result/{TASK_ID}":
             return recorded(result)
         return httpx.Response(404)
@@ -189,3 +193,85 @@ def test_lost_task_is_unavailable() -> None:
 
     with pytest.raises(ConverterUnavailableError):
         converter(handle).convert(NAME, b"%PDF")
+
+
+class Steps:
+    """Records what the converter reports, as a ConversionProgress."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def waiting(self, queue_position: int | None) -> None:
+        self.seen.append(f"waiting {queue_position}")
+
+    def converting(self) -> None:
+        self.seen.append("converting")
+
+
+def poll(status: str, position: int | None = None) -> dict[str, object]:
+    """A poll response built from the recorded one."""
+    body: dict[str, object] = json.loads((RESPONSES / "poll_started.json").read_text())
+    return body | {"task_status": status, "task_position": position}
+
+
+def test_the_converter_reports_the_wait_then_the_conversion() -> None:
+    steps = Steps()
+    polls = (
+        "submit.json",  # recorded: pending at position 1
+        poll("pending", None),
+        "poll_started.json",
+        "poll_started.json",
+        "poll_success.json",
+    )
+    converter(docling("result_pdf.json", polls)).convert(NAME, b"%PDF", steps)
+    assert steps.seen == ["waiting 1", "waiting None", "converting"]
+
+
+def test_a_task_done_at_the_first_poll_is_reported_converting() -> None:
+    steps = Steps()
+    converter(docling("result_pdf.json")).convert(NAME, b"%PDF", steps)
+    assert steps.seen == ["converting"]
+
+
+def test_every_submission_gives_ingest_the_limit_plus_a_minute() -> None:
+    converter(docling("result_pdf.json")).convert(NAME, b"%PDF")
+    [request] = submitted
+    assert b'name="convert_document_timeout"\r\n\r\n1860\r\n' in request.content  # 30 min
+
+    limited = DoclingServeConverter(
+        "http://ingest:5001",
+        timeout_minutes=5,
+        transport=httpx.MockTransport(docling("result_pdf.json")),
+        sleep=lambda _: None,
+    )
+    limited.convert(NAME, b"%PDF")
+    [request] = submitted
+    assert b'name="convert_document_timeout"\r\n\r\n360\r\n' in request.content
+
+
+@pytest.mark.parametrize("stuck", ["submit.json", "poll_started.json"])
+def test_an_import_past_the_limit_fails_without_reading_the_result(stuck: str) -> None:
+    now = [0.0]
+    requests: list[str] = []
+    handler = docling("result_pdf.json", polls=(stuck,) * 1000)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        return handler(request)
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    timed = DoclingServeConverter(
+        "http://ingest:5001",
+        poll_interval=1.0,
+        timeout_minutes=2,
+        transport=httpx.MockTransport(handle),
+        sleep=sleep,
+        clock=lambda: now[0],
+    )
+    with pytest.raises(ConversionFailedError) as error:
+        timed.convert(NAME, b"%PDF")
+    assert error.value.message == "Import timed out after 2 min"
+    assert now[0] == 120  # gave up at the limit, no real waiting
+    assert not any(path.startswith("/v1/result/") for path in requests)

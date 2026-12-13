@@ -53,6 +53,16 @@ class DocumentFileName:
 
 
 @dataclass(frozen=True)
+class ImportDurations:
+    """How long an import took, in whole seconds."""
+
+    waited_seconds: int
+    """From the submission to ingest until docling started converting."""
+    converted_seconds: int
+    """From the start of the conversion until its result came back."""
+
+
+@dataclass(frozen=True)
 class Document:
     id: int
     file_name: DocumentFileName
@@ -62,6 +72,8 @@ class Document:
     fragment_count: int
     page_count: int
     """Highest page number of its fragments; 0 for formats without pages."""
+    durations: ImportDurations | None = None
+    """Set when imported; None before, and for documents imported before they were kept."""
 
 
 @dataclass(frozen=True)
@@ -207,8 +219,10 @@ class DocumentStore(Protocol):
         document_id: int,
         fragments: Sequence[Fragment],
         docling_json: str,
+        durations: ImportDurations | None = None,
     ) -> None:
-        """Store the fragments and the JSON and set the status to `imported`, atomically."""
+        """Store the fragments, the JSON and the durations and set the status to `imported`,
+        atomically."""
         ...
 
     def docling_json(self, project: ProjectName, document_id: int) -> str | None:
@@ -220,7 +234,8 @@ class DocumentStore(Protocol):
         ...
 
     def restart(self, project: ProjectName, document_id: int) -> Document:
-        """Delete the fragments and the JSON and set the status to `importing`, atomically.
+        """Delete the fragments, the JSON and the durations and set the status to
+        `importing`, atomically.
 
         Raise DocumentNotFoundError, or DocumentImportingError if it is already importing
         (checked in the same transaction, so two re-imports cannot both start).
@@ -256,10 +271,27 @@ class DocumentFiles(Protocol):
         ...
 
 
+class ConversionProgress(Protocol):
+    """Told by a converter where a conversion stands."""
+
+    def waiting(self, queue_position: int | None) -> None:
+        """The conversion is queued, at that position when the converter knows it."""
+        ...
+
+    def converting(self) -> None:
+        """The conversion has started."""
+        ...
+
+
 class DocumentConverter(Protocol):
     """Converts a file and cuts it into fragments."""
 
-    def convert(self, file_name: DocumentFileName, content: bytes) -> Conversion:
+    def convert(
+        self,
+        file_name: DocumentFileName,
+        content: bytes,
+        progress: ConversionProgress | None = None,
+    ) -> Conversion:
         """Raise ConversionFailedError or ConverterUnavailableError on failure."""
         ...
 

@@ -14,6 +14,7 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
+from factweave.application.progress import ImportProgressBoard
 from factweave.application.projects import DeleteProject
 from factweave.domain.documents import (
     Document,
@@ -27,15 +28,22 @@ from factweave.domain.documents import (
     InvalidDocumentNameError,
 )
 from factweave.domain.projects import ProjectImportingError, ProjectName, ProjectNotFoundError
+from factweave.infrastructure.web.durations import format_duration, format_progress
 
 NO_DOCUMENT_MESSAGE = "No document yet."
 REFRESH_SECONDS = 1.0
 
-_DocumentsSnapshot = tuple[tuple[int, DocumentStatus, int, str | None], ...]
+
+@dataclass(frozen=True)
+class _Row:
+    """What a document row shows; the list is drawn again when a row changes."""
+
+    document: Document
+    stage: str | None
+    """Where its import stands, while importing and known."""
 
 
-def _snapshot(documents: list[Document]) -> _DocumentsSnapshot:
-    return tuple((d.id, d.status, d.fragment_count, d.error) for d in documents)
+_DocumentsSnapshot = tuple[_Row, ...]
 
 
 @dataclass(frozen=True)
@@ -47,6 +55,7 @@ class ProjectPageUseCases:
     reimport_document: ReimportDocument
     delete_document: DeleteDocument
     delete_project: DeleteProject
+    import_progress: ImportProgressBoard
 
 
 class ProjectPage:
@@ -60,6 +69,7 @@ class ProjectPage:
         self._reimport_document = use_cases.reimport_document
         self._delete_document = use_cases.delete_document
         self._delete_project = use_cases.delete_project
+        self._import_progress = use_cases.import_progress
         self._max_upload_mb = max_upload_mb
 
     def render(self, name: str) -> None:
@@ -80,8 +90,8 @@ class ProjectPage:
 
             def refresh_if_changed() -> None:
                 nonlocal last_snapshot
-                current = self._list_documents.execute(project)
-                if _snapshot(current) != last_snapshot:
+                current = self._rows(project)
+                if current != last_snapshot:
                     last_snapshot = self._fill_documents(
                         project, documents, reimport, delete, current
                     )
@@ -120,7 +130,9 @@ class ProjectPage:
                     ui.notify(f"Document {document.file_name} deleted")
                 refresh_if_changed()
 
-            last_snapshot = self._fill_documents(project, documents, reimport, delete)
+            last_snapshot = self._fill_documents(
+                project, documents, reimport, delete, self._rows(project)
+            )
             error_label = ui.label().classes("text-negative").mark("upload-error")
 
             async def on_upload(event: events.UploadEventArguments) -> None:
@@ -154,21 +166,31 @@ class ProjectPage:
             ).mark("upload")
             ui.timer(REFRESH_SECONDS, refresh_if_changed)
 
+    def _rows(self, project: ProjectName) -> _DocumentsSnapshot:
+        rows = []
+        for document in self._list_documents.execute(project):
+            progress = (
+                self._import_progress.read(project, document.id)
+                if document.status is DocumentStatus.IMPORTING
+                else None
+            )
+            rows.append(_Row(document, None if progress is None else format_progress(progress)))
+        return tuple(rows)
+
     def _fill_documents(
         self,
         project: ProjectName,
         container: ui.column,
         reimport: Callable[[int], Awaitable[None]],
         delete: Callable[[Document], Awaitable[None]],
-        documents: list[Document] | None = None,
+        rows: _DocumentsSnapshot,
     ) -> _DocumentsSnapshot:
-        if documents is None:
-            documents = self._list_documents.execute(project)
         container.clear()
         with container:
-            if not documents:
+            if not rows:
                 ui.label(NO_DOCUMENT_MESSAGE)
-            for document in documents:
+            for row in rows:
+                document = row.document
                 with ui.row().classes("items-baseline gap-4").mark("document"):
                     if document.status is DocumentStatus.IMPORTED:
                         ui.link(
@@ -177,8 +199,13 @@ class ProjectPage:
                     else:
                         ui.label(str(document.file_name)).classes("font-medium")
                     ui.label(document.status.value).mark(f"status-{document.status.value}")
+                    if row.stage is not None:
+                        ui.label(row.stage).classes("text-grey-7").mark("import-stage")
                     if document.status is DocumentStatus.IMPORTED:
-                        ui.label(f"{document.fragment_count} fragments").mark("fragment-count")
+                        facts = f"{document.fragment_count} fragments"
+                        if document.durations is not None:
+                            facts += f" · {format_duration(document.durations.converted_seconds)}"
+                        ui.label(facts).mark("fragment-count")
                     if document.error:
                         ui.label(document.error).classes("text-negative").mark("document-error")
                     if document.status is not DocumentStatus.IMPORTING:
@@ -188,7 +215,7 @@ class ProjectPage:
                         ui.button("Delete", on_click=partial(delete, document)).props(
                             "flat dense color=negative"
                         ).mark("delete")
-        return _snapshot(documents)
+        return rows
 
     async def _confirm_project_deletion(self, page: ui.column, project: ProjectName) -> None:
         with page, ui.dialog() as dialog, ui.card():

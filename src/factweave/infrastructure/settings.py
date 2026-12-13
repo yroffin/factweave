@@ -14,3 +14,4 @@ class Settings(BaseSettings):
     projects_dir: Path = Path("./projects")
     ingest_url: str = "http://localhost:5001"
     max_upload_mb: int = Field(default=100, gt=0)
+    import_timeout_min: int = Field(default=30, gt=0)

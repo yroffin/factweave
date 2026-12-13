@@ -24,7 +24,8 @@ from word_documents import (
 )
 
 from factweave.application.documents import ImportDocument, ReimportDocument, UploadDocument
-from factweave.domain.documents import DocumentFileName
+from factweave.application.progress import ImportProgressBoard
+from factweave.domain.documents import ConversionProgress, DocumentFileName
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.docling_serve import SUBMIT_PATH, DoclingServeConverter
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles
@@ -244,6 +245,23 @@ def test_other_formats_and_unreadable_word_files_are_sent_unchanged() -> None:
     assert [content for _, content in inner.calls] == [b"%PDF", b"not a zip", broken.getvalue()]
 
 
+def test_the_progress_reaches_the_wrapped_converter() -> None:
+    inner = FakeConverter()
+    seen: list[ConversionProgress] = []
+    inner.steps.append(seen.append)
+    progress = NoProgress()
+    WordNormalizingConverter(inner).convert(DOCX, b"not a zip", progress)
+    assert seen == [progress]
+
+
+class NoProgress:
+    def waiting(self, queue_position: int | None) -> None:
+        pass
+
+    def converting(self) -> None:
+        pass
+
+
 def test_namespaces_declared_by_the_original_are_kept() -> None:
     document = WordDocument([p("Text")])
     original = document.bytes()
@@ -274,7 +292,9 @@ def test_the_stored_original_is_unchanged_after_import_and_reimport(tmp_path: Pa
     store = InMemoryDocumentStore()
     files = FileSystemDocumentFiles(tmp_path)
     inner = FakeConverter()
-    importer = ImportDocument(store, files, WordNormalizingConverter(inner))
+    importer = ImportDocument(
+        store, files, WordNormalizingConverter(inner), ImportProgressBoard(FixedClock())
+    )
     upload = UploadDocument(InMemoryProjectRepository("demo"), store, files, FixedClock(), 10)
     original = sample_tender().bytes()
 

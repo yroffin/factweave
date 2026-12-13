@@ -1,13 +1,14 @@
 """In-memory fakes of the ports, shared by application and UI tests."""
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from factweave.domain.documents import (
     Conversion,
     ConversionFailedError,
+    ConversionProgress,
     ConverterUnavailableError,
     Document,
     DocumentAlreadyExistsError,
@@ -20,6 +21,7 @@ from factweave.domain.documents import (
     Fragment,
     FragmentFilter,
     FragmentLocation,
+    ImportDurations,
     StoredFragment,
 )
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
@@ -57,6 +59,19 @@ FIXED_NOW = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
 class FixedClock:
     def now(self) -> datetime:
         return FIXED_NOW
+
+
+class ManualClock:
+    """A clock that moves only when a test advances it."""
+
+    def __init__(self) -> None:
+        self.current = FIXED_NOW
+
+    def now(self) -> datetime:
+        return self.current
+
+    def advance(self, seconds: float) -> None:
+        self.current += timedelta(seconds=seconds)
 
 
 class InMemoryDocumentStore:
@@ -131,6 +146,7 @@ class InMemoryDocumentStore:
         document_id: int,
         fragments: Sequence[Fragment],
         docling_json: str,
+        durations: ImportDurations | None = None,
     ) -> None:
         self.stored_json[(project, document_id)] = docling_json
         stored = []
@@ -145,6 +161,7 @@ class InMemoryDocumentStore:
             error=None,
             fragment_count=len(fragments),
             page_count=max((page for f in fragments for page in f.pages), default=0),
+            durations=durations,
         )
 
     def docling_json(self, project: ProjectName, document_id: int) -> str | None:
@@ -169,6 +186,7 @@ class InMemoryDocumentStore:
             error=None,
             fragment_count=0,
             page_count=0,
+            durations=None,
         )
         document = self.get(project, document_id)
         assert document is not None
@@ -222,7 +240,10 @@ def sample_fragments(count: int = 2) -> list[Fragment]:
 
 
 class FakeConverter:
-    """Returns fragments, or raises; `gate` lets a test hold a conversion running."""
+    """Returns fragments, or raises; `gate` lets a test hold a conversion running.
+
+    `steps` run with the progress before the gate, as a real converter reports it.
+    """
 
     def __init__(
         self,
@@ -236,9 +257,18 @@ class FakeConverter:
         self.gate = threading.Event()
         self.gate.set()
         self.calls: list[tuple[DocumentFileName, bytes]] = []
+        self.steps: list[Callable[[ConversionProgress], None]] = []
 
-    def convert(self, file_name: DocumentFileName, content: bytes) -> Conversion:
+    def convert(
+        self,
+        file_name: DocumentFileName,
+        content: bytes,
+        progress: ConversionProgress | None = None,
+    ) -> Conversion:
         self.calls.append((file_name, content))
+        for step in self.steps:
+            assert progress is not None
+            step(progress)
         self.gate.wait(timeout=10)
         if self.error is not None:
             raise self.error
@@ -254,5 +284,6 @@ __all__ = [
     "InMemoryDocumentFiles",
     "InMemoryDocumentStore",
     "InMemoryProjectRepository",
+    "ManualClock",
     "sample_fragments",
 ]

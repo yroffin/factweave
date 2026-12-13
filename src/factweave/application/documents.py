@@ -1,6 +1,7 @@
 """Use cases on documents: upload, import, list, delete, recover interrupted imports."""
 
 from factweave.application.locks import ProjectLocks
+from factweave.application.progress import BoardProgress, ImportProgressBoard, ImportStage
 from factweave.domain.documents import (
     Clock,
     ConversionFailedError,
@@ -103,29 +104,51 @@ class UploadDocument:
 
 
 class ImportDocument:
-    """Convert an `importing` document and store its fragments, or mark it `failed`."""
+    """Convert an `importing` document and store its fragments, or mark it `failed`.
+
+    Its stage is on the board while it runs; the durations are stored with the fragments.
+    """
 
     def __init__(
-        self, store: DocumentStore, files: DocumentFiles, converter: DocumentConverter
+        self,
+        store: DocumentStore,
+        files: DocumentFiles,
+        converter: DocumentConverter,
+        board: ImportProgressBoard,
     ) -> None:
         self._store = store
         self._files = files
         self._converter = converter
+        self._board = board
 
     def execute(self, project: ProjectName, document: Document) -> None:
+        self._board.enter(project, document.id, ImportStage.SENDING)
+        try:
+            self._import(project, document)
+        finally:
+            self._board.forget(project, document.id)
+
+    def _import(self, project: ProjectName, document: Document) -> None:
         if not self._files.exists(project, document.file_name):
             self._store.fail(project, document.id, ORIGINAL_FILE_MISSING_MESSAGE)
             return
         content = self._files.read(project, document.file_name)
         try:
-            conversion = self._converter.convert(document.file_name, content)
+            conversion = self._converter.convert(
+                document.file_name, content, BoardProgress(self._board, project, document.id)
+            )
         except ConversionFailedError as error:
             self._store.fail(project, document.id, error.message)
         except ConverterUnavailableError:
             self._store.fail(project, document.id, INGEST_UNAVAILABLE_MESSAGE)
         else:
+            self._board.enter(project, document.id, ImportStage.STORING)
             self._store.complete(
-                project, document.id, conversion.fragments, conversion.docling_json
+                project,
+                document.id,
+                conversion.fragments,
+                conversion.docling_json,
+                self._board.durations(project, document.id),
             )
 
 

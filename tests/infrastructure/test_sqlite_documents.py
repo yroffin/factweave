@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,13 +16,16 @@ from factweave.domain.documents import (
     Fragment,
     FragmentFilter,
     FragmentLocation,
+    ImportDurations,
 )
 from factweave.domain.projects import ProjectName
+from factweave.infrastructure import sqlite_documents
 from factweave.infrastructure.sqlite_documents import (
     MIGRATIONS,
     SCHEMA_VERSION,
     SchemaTooNewError,
     SqliteDocumentStore,
+    migrate,
 )
 
 DEMO = ProjectName("demo")
@@ -57,7 +61,7 @@ def test_first_write_creates_the_schema_at_the_current_version(
 ) -> None:
     store.add(DEMO, DocumentFileName("a.pdf"), NOW)
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"document", "fragment", "docling_document"} <= tables
 
@@ -372,3 +376,80 @@ def test_a_version_2_database_is_upgraded_and_never_gives_a_deleted_id_again(
     with database(tmp_path) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_the_durations_are_stored_with_the_fragments(store: SqliteDocumentStore) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    assert document.durations is None
+    store.complete(DEMO, document.id, sample_fragments(1), "{}", ImportDurations(12, 313))
+    stored = store.get(DEMO, document.id)
+    assert stored is not None
+    assert stored.durations == ImportDurations(waited_seconds=12, converted_seconds=313)
+    assert store.list(DEMO)[0].durations == ImportDurations(12, 313)
+
+
+def test_failed_durations_leave_nothing_stored(store: SqliteDocumentStore) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    duplicate_positions = [*sample_fragments(1), *sample_fragments(1)]
+    with pytest.raises(sqlite3.IntegrityError):
+        store.complete(DEMO, document.id, duplicate_positions, "{}", ImportDurations(1, 2))
+    stored = store.get(DEMO, document.id)
+    assert stored is not None
+    assert stored.durations is None
+    assert stored.status is DocumentStatus.IMPORTING
+
+
+def test_a_restart_clears_the_durations(store: SqliteDocumentStore) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    store.complete(DEMO, document.id, sample_fragments(1), "{}", ImportDurations(1, 2))
+    assert store.restart(DEMO, document.id).durations is None
+    store.complete(DEMO, document.id, sample_fragments(1), "{}", ImportDurations(3, 4))
+    stored = store.get(DEMO, document.id)
+    assert stored is not None
+    assert stored.durations == ImportDurations(3, 4)
+
+
+def test_a_version_3_database_is_upgraded_without_durations(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    with database(tmp_path) as db:  # what a core knowing migrations 1 to 3 created
+        for migration in MIGRATIONS[:3]:
+            for statement in migration:
+                db.execute(statement)
+        db.execute(
+            "INSERT INTO document (id, file_name, status, imported_at)"
+            " VALUES (1, 'a.pdf', 'imported', ?)",
+            (NOW.isoformat(),),
+        )
+        db.execute(
+            "INSERT INTO fragment (document_id, position, text, headings, pages, item_refs)"
+            " VALUES (1, 0, 'text', '[]', '[1]', '[]')"
+        )
+        db.execute("PRAGMA user_version = 3")
+
+    [document] = store.list(DEMO)
+    assert (document.id, document.fragment_count, document.page_count) == (1, 1, 1)
+    assert document.durations is None
+    assert store.fragments(DEMO, 1, FragmentFilter(), 0, 20)[0].fragment.text == "text"
+    with database(tmp_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
+
+
+def test_a_migration_applied_meanwhile_by_another_connection_is_not_applied_again(
+    store: SqliteDocumentStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page reads the database while an upload creates it: each migration runs once."""
+    path = tmp_path / "demo" / "db.sqlite"
+    real_version = sqlite_documents._version
+    reads: list[int] = []
+
+    def read_before_the_other_migrated(connection: sqlite3.Connection) -> int:
+        reads.append(1)
+        return SCHEMA_VERSION - 1 if len(reads) == 1 else real_version(connection)
+
+    with closing(sqlite3.connect(path, isolation_level=None)) as other:
+        migrate(other, path)
+    monkeypatch.setattr(sqlite_documents, "_version", read_before_the_other_migrated)
+    with closing(sqlite3.connect(path, isolation_level=None)) as late:
+        migrate(late, path)  # saw the version before, finds the schema done under the lock
+        assert real_version(late) == SCHEMA_VERSION

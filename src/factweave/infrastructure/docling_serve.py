@@ -1,4 +1,4 @@
-"""docling-serve client: hierarchical chunking through the async endpoints."""
+"""docling-serve client: hybrid chunking through the async endpoints."""
 
 import json
 import time
@@ -16,12 +16,19 @@ from factweave.domain.documents import (
     Fragment,
 )
 
-SUBMIT_PATH = "/v1/chunk/hierarchical/file/async"
+# Hybrid chunker: splits any chunk above the token limit, tables by rows with their
+# header repeated, so no fragment is too large to read or cite (ADR 0006).
+SUBMIT_PATH = "/v1/chunk/hybrid/file/async"
 # Options of every import (spec: docs/specs/documents.md, Import).
 IMPORT_OPTIONS = {
     "include_converted_doc": "true",  # the DoclingDocument JSON comes with the chunks
-    "chunking_use_markdown_tables": "true",  # tables in Markdown, header row kept
+    # Tables as triplets ("<row header>, <column header> = <cell>"): every cell keeps
+    # its headers when the hybrid chunker splits a table. Markdown tables lose their
+    # columns when split under a header spanning all columns (ADR 0006).
+    "chunking_use_markdown_tables": "false",
     "convert_do_pdf_heading_hierarchy": "true",  # heading levels of PDF files
+    "chunking_max_tokens": "2000",  # upper bound of a fragment (about 15 000 characters)
+    "chunking_merge_peers": "false",  # keep small fragments apart: precise citations
 }
 # docling reports these document statuses; anything else means no usable chunks.
 _USABLE_STATUSES = {"success", "partial_success"}

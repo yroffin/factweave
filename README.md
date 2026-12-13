@@ -19,7 +19,7 @@ The UI answers on http://localhost:9000; projects are stored in `./projects`.
 ```sh
 uv sync                                  # creates .venv with every dependency
 cp .env.example .env                     # optional: defaults are fine
-docker compose up -d ingest              # docling-serve on http://localhost:5001
+docker compose up -d --build ingest      # docling-serve on http://localhost:5001
 uv run uvicorn factweave.main:build_app --factory --reload --port 9000
 ```
 
@@ -51,6 +51,7 @@ pyproject.toml         <- dependencies and tool config (ruff, mypy, import-linte
 uv.lock                <- locked versions
 requirements.txt       <- generated from uv.lock, used by the Dockerfile; never edit by hand
 docker-compose.yml     <- services `core` and `ingest`
+ingest/Dockerfile      <- official docling-serve image plus the chunker's tokenizer
 Dockerfile             <- image of `core` (pip install -r requirements.txt)
 src/factweave/         <- domain, application, infrastructure, main.py (ADR 0002)
 tests/                 <- one folder per layer, plus architecture/ and support/ (fakes)
@@ -68,6 +69,8 @@ docs/
     0003-no-secrets-in-versioned-files.md
     0004-sqlite-schema-versioning.md
     0005-stateless-mcp-tools.md
+    0006-bounded-fragments-and-ingest-image.md
+    0007-normalize-word-documents.md
   changes/             <- one file per iteration in progress
     NNNN-<short-name>.md
 ```

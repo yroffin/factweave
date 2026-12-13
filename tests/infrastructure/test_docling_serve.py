@@ -1,6 +1,7 @@
 """docling-serve client against responses recorded from docling-serve v1.42.0.
 
-result_pdf.json was recorded with the import options (IMPORT_OPTIONS) on tender.pdf.
+result_pdf.json (tender.pdf) and result_big_table.json (big_table.html, a 40-row
+table) were recorded with the import options (IMPORT_OPTIONS).
 
 The file hash docling quotes in result_broken_pdf.json is replaced by zeros: gitleaks
 takes it for an API key.
@@ -83,16 +84,36 @@ def test_pdf_gives_one_fragment_per_chunk_with_headings_and_pages() -> None:
     assert fragments[4].item_refs == ("#/tables/0",)
 
 
-def test_the_import_asks_for_the_converted_document_markdown_tables_and_pdf_headings() -> None:
+def test_the_import_uses_the_hybrid_chunker_with_the_import_options() -> None:
     converter(docling("result_pdf.json")).convert(NAME, b"%PDF")
     [request] = submitted
-    for name in IMPORT_OPTIONS:
-        assert f'name="{name}"\r\n\r\ntrue'.encode() in request.content
-    assert set(IMPORT_OPTIONS) == {
-        "include_converted_doc",
-        "chunking_use_markdown_tables",
-        "convert_do_pdf_heading_hierarchy",
+    assert request.url.path == "/v1/chunk/hybrid/file/async"
+    expected = {
+        "include_converted_doc": "true",
+        "chunking_use_markdown_tables": "false",
+        "convert_do_pdf_heading_hierarchy": "true",
+        "chunking_max_tokens": "2000",
+        "chunking_merge_peers": "false",
     }
+    assert expected == IMPORT_OPTIONS
+    for name, value in expected.items():
+        assert f'name="{name}"\r\n\r\n{value}\r\n'.encode() in request.content
+
+
+def test_a_large_table_is_split_into_bounded_fragments() -> None:
+    """big_table.html: a 40-row table, recorded with the import options."""
+    fragments = converter(docling("result_big_table.json")).convert(NAME, b"<html>").fragments
+
+    table_parts = [f for f in fragments if f.item_refs == ("#/tables/0",)]
+    assert len(table_parts) > 1  # the table is split
+    assert [f.position for f in fragments] == list(range(len(fragments)))
+    assert max(len(f.text) for f in fragments) < 20_000
+    for part in table_parts:
+        assert part.text.split("\n")[0] == "Instructions to Bidders"  # heading path first
+        assert part.headings == ("Instructions to Bidders",)
+    text = "\n".join(part.text for part in table_parts)
+    for row in range(1, 41):  # every row once, its cell written with its headers
+        assert text.count(f"Article {row}, Requirement = ") == 1
 
 
 def test_the_converted_document_is_returned_as_docling_gave_it() -> None:
@@ -103,15 +124,9 @@ def test_the_converted_document_is_returned_as_docling_gave_it() -> None:
     assert expected["schema_name"] == "DoclingDocument"
 
 
-def test_a_table_fragment_is_markdown_with_its_header_row() -> None:
+def test_a_table_fragment_writes_each_cell_with_its_headers() -> None:
     fragments = converter(docling("result_pdf.json")).convert(NAME, b"%PDF").fragments
-    assert fragments[4].text == (
-        "3. Duration\n"
-        "|   Lot | Amount   |\n"
-        "|-------|----------|\n"
-        "|     1 | 10 000   |\n"
-        "|     2 | 25 000   |"
-    )
+    assert fragments[4].text == "3. Duration\nLot, 1 = Amount. 1, 1 = 10 000. 2, 1 = 25 000"
 
 
 def test_a_result_without_converted_document_fails() -> None:

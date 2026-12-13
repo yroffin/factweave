@@ -22,20 +22,69 @@ that facts cite, through their `fragment_id`.
   recorded with status `importing`, and the import starts in the background.
 
 ## Import
-- The file is sent to docling-serve's hierarchical chunker through its async
-  endpoints (`/v1/chunk/hierarchical/file/async`, then `/v1/status/poll/{task_id}`
-  every second, then `/v1/result/{task_id}`).
+- A Word document (`.docx`) is normalized first (see Word documents below): docling
+  receives a rewritten copy, and the converted document and fragments come from it.
+  The original in `files/` is never changed. Other formats are sent byte for byte.
+- The file is sent to docling-serve's hybrid chunker through its async endpoints
+  (`/v1/chunk/hybrid/file/async`, then `/v1/status/poll/{task_id}` every second, then
+  `/v1/result/{task_id}`).
 - Every import sends these options:
   - `include_converted_doc=true`: the converted document comes back with the chunks;
-  - `chunking_use_markdown_tables=true`: tables are written in Markdown;
+  - `chunking_use_markdown_tables=false`: tables are written as triplets (see
+    Fragments);
   - `convert_do_pdf_heading_hierarchy=true`: docling infers the heading levels of PDF
-    files from their numbering, bookmarks and styles.
+    files from their numbering, bookmarks and styles;
+  - `chunking_max_tokens=2000`: no chunk is longer than 2 000 tokens of the tokenizer
+    `sentence-transformers/all-MiniLM-L6-v2` (about 15 000 characters at most); a
+    longer passage or table is split into several chunks;
+  - `chunking_merge_peers=false`: small successive chunks under the same headings are
+    kept apart, so a fragment stays a precise unit to cite.
 - Each chunk becomes one fragment, in docling's order.
 - The converted document (DoclingDocument JSON, `json_content`) is stored as docling
   returns it. Figure images are not in it (placeholders). A result without a
   converted document fails with `ingest returned no converted document`.
 - The fragments, the converted document and the `imported` status are stored in one
   transaction.
+
+### Word documents
+`core` rewrites `word/document.xml` and `word/styles.xml` of a copy so that docling
+sees the numbers and the structure a reader sees (ADR 0007):
+- **Headings come from the tables of contents**, when the document has TOC fields:
+  - each TOC lists styles with a local level: the level of its entries (styles
+    `toc N` / `TMN`) whose page reference points at a bookmark in a paragraph of that
+    style, completed by its `\t "Style;level;..."` and `\o "a-b"` switches;
+  - a TOC scoped with `\b <bookmark>` covers the paragraphs of that bookmark, otherwise
+    the whole document; its levels are shifted below the heading its scope starts on
+    or under (given by a TOC enclosing it);
+  - a paragraph whose style is listed by a TOC covering it (innermost first) is a
+    heading at that TOC's level;
+  - otherwise, a style listed by other TOCs, which share no style with the TOCs
+    covering the paragraph, is a heading at its smallest level in them, below the last
+    heading the covering TOCs gave (a section without a TOC of its own uses the levels
+    of the sections that have one);
+  - a paragraph is never a heading if it is empty, or if its style numbers it but it
+    switches that numbering off or uses another list (templates give heading styles
+    to list items);
+  - inside a TOC's scope, a paragraph docling would take for a heading (a style named
+    "heading", or with an outline level) that is no heading by these rules becomes
+    body text, so that its text stays in the fragments;
+  - headings get the generated style `FactweaveHeading<level>` and an outline level;
+    body text gets `FactweaveBody` and outline level 9.
+  Without any TOC field, docling decides the headings alone.
+- **Numbering becomes text.** A paragraph numbered through its style, or a numbered
+  heading, gets its number written at the start of its text as Word displays it
+  (`lvlText`; formats decimal, decimalZero, lower and upper letter, lower and upper
+  roman; `start`, `lvlRestart`, `startOverride`), and its numbering is switched off
+  (`numId` 0). Counters follow every numbered paragraph of the list. Other numbered
+  paragraphs (ordinary lists) keep their numbering: docling writes their markers. An
+  empty paragraph is counted but gets no text.
+- **Layout tables are unwrapped.** A table with no visible border (its own borders,
+  those of its table style, row exceptions and cell borders all absent, `none` or
+  `nil`) holding at least one heading is replaced by the content of its cells, row by
+  row, left to right. A table with other children than rows and cells (content
+  controls...) stays.
+- A `.docx` that cannot be read (not a zip, no `word/document.xml`, invalid XML, a
+  part above 256 MB) is sent unchanged; docling then reports its own error if any.
 
 ## Re-import
 - An `imported` or `failed` document can be re-imported; a document `importing`
@@ -80,8 +129,11 @@ again, but the document can be re-imported.
 | pages       | Page numbers, from 1; empty for formats without pages (HTML...)  |
 | item_refs   | References of docling items (`#/texts/3`, `#/tables/0`...)       |
 
-A table is written in Markdown in its fragment, header row included, after the
-heading path.
+A table is written as triplets after the heading path: each cell as
+`<row header>, <column header> = <cell>`, cells separated by `. `. A table longer than
+the token limit is split into several fragments, all referencing it (`#/tables/<n>`).
+A cell cut at the end of a fragment goes on at the start of the next one without its
+headers; docling may also start a part with a stray `| - |` line.
 
 ## Reading fragments
 - A document's page count is the highest page number of its fragments; 0 for formats

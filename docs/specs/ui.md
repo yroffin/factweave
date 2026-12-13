@@ -99,8 +99,8 @@ Every page shares:
   `p. <pages>`, a `truncated` badge when its text is cut, and its text.
 - A `Rendered` / `Source` switch above the fragments, on `Rendered` when the page
   opens. Switching keeps the filters and the fragments shown.
-  - `Rendered`: the text is rendered as Markdown (docling writes bold, italics, lists,
-    links and tables in Markdown). Every line break is kept; a number starting a line
+  - `Rendered`: the text is rendered as Markdown (docling writes bold, italics, lists
+    and links in Markdown; tables come as triplets, see documents.md). Every line break is kept; a number starting a line
     (`3. `, `3) `) is shown as written, never as a list renumbered from 1; tables,
     bullet lists and text are separated so a table right under a line still renders
     as a table. HTML in the text is sanitised by the browser before display, never

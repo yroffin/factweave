@@ -54,7 +54,8 @@ Copilot...). CLAUDE.md only imports it.
 
 ## Deployment (ADR 0001)
 - Everything runs in Docker (compose). Services: `core` (this app, sole owner of the
-  projects/ volume) and `ingest` (official docling-serve image, stateless).
+  projects/ volume) and `ingest` (official docling-serve image plus the tokenizer of
+  the hybrid chunker, built from ingest/Dockerfile, ADR 0006; stateless).
 - Any new module must be stateless and go through core's API; never let two
   containers write the same SQLite or Grafeo file.
 

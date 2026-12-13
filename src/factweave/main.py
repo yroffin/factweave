@@ -27,6 +27,7 @@ from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
+from factweave.infrastructure.word_normalization import WordNormalizingConverter
 
 
 def build_app() -> FastAPI:
@@ -34,7 +35,7 @@ def build_app() -> FastAPI:
     projects = FileSystemProjectRepository(settings.projects_dir)
     store = SqliteDocumentStore(settings.projects_dir)
     files = FileSystemDocumentFiles(settings.projects_dir)
-    converter = DoclingServeConverter(settings.ingest_url)
+    converter = WordNormalizingConverter(DoclingServeConverter(settings.ingest_url))
 
     home_page = HomePage(ListProjects(projects), CreateProject(projects))
     project_page = ProjectPage(

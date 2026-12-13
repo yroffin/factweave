@@ -56,7 +56,7 @@ class OutlineEntry:
     fragment_count: int
 
 
-def _check_page(offset: int, limit: int, max_limit: int) -> None:
+def check_page(offset: int, limit: int, max_limit: int) -> None:
     if not 1 <= limit <= max_limit:
         raise InvalidArgumentError("limit", f"must be between 1 and {max_limit}, got {limit}")
     if offset < 0:
@@ -111,7 +111,7 @@ class ReadFragments:
         offset: int = 0,
         limit: int = DEFAULT_FRAGMENTS_PER_READ,
     ) -> FragmentPage:
-        _check_page(offset, limit, MAX_FRAGMENTS_PER_READ)
+        check_page(offset, limit, MAX_FRAGMENTS_PER_READ)
         _require_document(self._store, project, document_id)
         total = self._store.count_fragments(project, document_id, fragment_filter)
         candidates = self._store.fragments(project, document_id, fragment_filter, offset, limit)
@@ -161,7 +161,7 @@ class SearchFragments:
         offset: int = 0,
         limit: int = DEFAULT_HITS_PER_SEARCH,
     ) -> SearchPage:
-        _check_page(offset, limit, MAX_HITS_PER_SEARCH)
+        check_page(offset, limit, MAX_HITS_PER_SEARCH)
         try:
             query = FragmentQuery(text, document_id, offset, limit)
         except NoSearchWordError as error:

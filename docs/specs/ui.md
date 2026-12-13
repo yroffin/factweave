@@ -67,8 +67,8 @@ Every page shares:
   `<h> h <m> min` beyond.
 - A `Re-import` button on each `imported` or `failed` document (see documents.md,
   Re-import). Pressing it shows the document `importing` at once; the import runs in
-  the background, like an upload. An error (document already importing or gone) is
-  shown as a notification.
+  the background, like an upload. An error (document already importing, gone, or with
+  cited fragments) is shown as a notification.
 - A `Delete` button on each document that is not `importing`. It opens a dialog
   `Delete <file name>?` saying that its fragments and converted document are deleted
   too, with `Cancel` and `Delete`. `Cancel`, or closing the dialog, changes nothing.

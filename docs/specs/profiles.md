@@ -83,4 +83,4 @@ Errors: `relation_type` unknown (allowed: the profile's relation types) and noth
 else checked; `source_type` not among the relation's sources; `target_type` not its
 target.
 
-Validation is not exposed yet: `facts_propose` will use it.
+`facts_propose` applies both validations to every line it receives (see facts.md).

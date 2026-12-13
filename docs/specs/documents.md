@@ -121,8 +121,12 @@ sees the numbers and the structure a reader sees (ADR 0007):
   part above 256 MB) is sent unchanged; docling then reports its own error if any.
 
 ## Re-import
-- An `imported` or `failed` document can be re-imported; a document `importing`
-  cannot (`Document <file name> is already importing`).
+- An `imported` or `failed` document can be re-imported. Two cases are refused, and
+  nothing changes:
+  - a document `importing`: `Document <file name> is already importing`;
+  - a document with a fragment cited by facts or relations:
+    `Document <file name> has <n> facts: delete them first`, where `n` counts the
+    facts and the relations citing its fragments (see facts.md).
 - In one transaction, the document goes back to `importing`, without error, and its
   fragments, converted document and durations are deleted. The file kept in `files/` is then
   imported again in the background, as after an upload.
@@ -132,8 +136,11 @@ sees the numbers and the structure a reader sees (ADR 0007):
 
 ## Delete
 - Input: a project and a document id. Offered in the UI only, never over MCP.
-- Refused, and nothing changes, when the document does not exist
-  (`Document <id> not found`) or is `importing` (`Document <file name> is importing`).
+- Refused, and nothing changes, when:
+  - the document does not exist: `Document <id> not found`;
+  - it is `importing`: `Document <file name> is importing`;
+  - facts or relations cite its fragments:
+    `Document <file name> has <n> facts: delete them first`, counted as in Re-import.
 - Otherwise, in one transaction, the document, its fragments and its converted
   document are deleted; then its original file is removed from `files/` (a file
   already gone is fine).
@@ -146,7 +153,8 @@ sees the numbers and the structure a reader sees (ADR 0007):
 ## Concurrent changes
 `core` is one process. Upload, re-import, deleting a document and deleting a project
 take a lock per project, so a deletion never interleaves with an upload or a
-re-import starting in the same project. Reads take no lock.
+re-import starting in the same project. Proposing facts takes it too (see facts.md).
+Reads take no lock.
 
 ## Statuses
 | Status      | Meaning                                                     |
@@ -261,7 +269,7 @@ converted document is not.
 
 ## Storage
 - `projects/<name>/db.sqlite`, tables `document`, `fragment` and `docling_document`
-  (one converted document per imported document).
+  (one converted document per imported document), and the tables of facts.
 - The database is created on the first upload of the project, never just to read.
 - Schema versioned with `PRAGMA user_version` (ADR 0004). An older database is
   upgraded when it is opened, before foreign keys are enforced. Each migration takes
@@ -274,7 +282,9 @@ converted document is not.
   full-text index `fragment_fts` (SQLite FTS5, ADR 0008) over the `text` and
   `headings` of `fragment`, tokenizer `unicode61 remove_diacritics 2`, filled with the
   fragments already stored; triggers update it whenever fragments are inserted or
-  deleted (import, re-import, document deletion).
+  deleted (import, re-import, document deletion). Version 6 adds the tables of facts
+  (`project_profile`, `run`, `entity`, `fact`, `relation`, see facts.md); documents and
+  fragments are left as they are.
 - A database newer than `core` is refused with
   `<path> has schema version <n>; this core knows up to <m>`. As every project
   database is opened at startup (see Statuses), `core` then does not start.

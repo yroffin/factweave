@@ -1,19 +1,29 @@
-"""MCP server of core: read-only tools on projects, documents, fragments and profiles.
+"""MCP server of core: tools reading projects, documents, fragments, profiles and facts,
+and facts_propose, the only one that writes.
 
-Spec: docs/specs/mcp.md. Tools are stateless: every tool but projects_list takes the
-project name (ADR 0005). They are sync: the SDK runs them in a worker thread, so
-SQLite never blocks the event loop.
+Spec: docs/specs/mcp.md. Tools are stateless: every tool working on a project takes its
+name (ADR 0005). They are sync: the SDK runs them in a worker thread, so SQLite never
+blocks the event loop.
 """
 
 from dataclasses import dataclass
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from factweave.application.documents import ListDocuments, OpenProject
+from factweave.application.facts import (
+    DEFAULT_ENTITIES_PER_LIST,
+    MAX_ENTITIES_PER_LIST,
+    MAX_LINES_PER_PROPOSAL,
+    ClientInfo,
+    ListFacts,
+    ProposeFacts,
+    parse_status,
+)
 from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.projects import ListProjects
 from factweave.application.reading import (
@@ -35,10 +45,28 @@ from factweave.domain.documents import (
     FragmentFilter,
     FragmentNotFoundError,
 )
+from factweave.domain.facts import (
+    EntityFacts,
+    EntityRef,
+    FactFilter,
+    ProfileMismatchError,
+    Proposal,
+    ProposalRejectedError,
+    ProposedEntity,
+    ProposedFactLine,
+    ProposedRelation,
+)
 from factweave.domain.profiles import Profile, ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
+_WRITES = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+)
+
+type ValueIn = str | int | float | bool | list[str] | None
+type EntityRefIn = str | int
+"""A key declared in `entities` (string) or the id of an existing entity (integer)."""
 
 
 class DocumentOut(BaseModel):
@@ -184,6 +212,139 @@ def _profile_out(profile: Profile) -> ProfileOut:
     )
 
 
+class EntityIn(BaseModel):
+    key: str
+    type: str
+    label: str
+
+
+class FactIn(BaseModel):
+    entity: EntityRefIn
+    attribute: str
+    value: ValueIn = None
+    unit: str | None = None
+    fragment_id: int
+    raw_text: str | None = None
+
+
+class RelationIn(BaseModel):
+    type: str
+    source: EntityRefIn
+    target: EntityRefIn
+    fragment_id: int
+
+
+class ProposalOut(BaseModel):
+    run_id: int
+    entity_ids: dict[str, int]
+    """Key of each new entity -> its id, to cite it in later calls."""
+
+
+class FactOut(BaseModel):
+    fact_id: int
+    attribute: str
+    value: ValueIn
+    unit: str | None
+    raw_text: str | None
+    fragment_id: int
+    status: str
+    run_id: int
+
+
+class RelationOut(BaseModel):
+    relation_id: int
+    type: str
+    target_id: int
+    fragment_id: int
+    status: str
+    run_id: int
+
+
+class EntityOut(BaseModel):
+    id: int
+    type: str
+    label: str
+    status: str
+    run_id: int
+    facts: list[FactOut]
+    relations: list[RelationOut]
+
+
+class EntityPageOut(BaseModel):
+    entities: list[EntityOut]
+    total: int
+    next_offset: int | None
+
+
+def _ref(raw: EntityRefIn) -> EntityRef:
+    return EntityRef(key=raw) if isinstance(raw, str) else EntityRef(entity_id=raw)
+
+
+def _proposal(
+    entities: list[EntityIn], facts: list[FactIn], relations: list[RelationIn]
+) -> Proposal:
+    return Proposal(
+        entities=tuple(ProposedEntity(e.key, e.type, e.label) for e in entities),
+        facts=tuple(
+            ProposedFactLine(
+                entity=_ref(f.entity),
+                attribute=f.attribute,
+                value=f.value,
+                fragment_id=f.fragment_id,
+                unit=f.unit,
+                raw_text=f.raw_text,
+            )
+            for f in facts
+        ),
+        relations=tuple(
+            ProposedRelation(r.type, _ref(r.source), _ref(r.target), r.fragment_id)
+            for r in relations
+        ),
+    )
+
+
+def _client_info(ctx: Context) -> ClientInfo:
+    """The client's name and version, when it sent them."""
+    params = ctx.session.client_params
+    if params is None:
+        return ClientInfo()
+    return ClientInfo(params.client_info.name, params.client_info.version)
+
+
+def _entity_out(item: EntityFacts) -> EntityOut:
+    return EntityOut(
+        id=item.entity.id,
+        type=item.entity.type,
+        label=item.entity.label,
+        status=item.entity.status.value,
+        run_id=item.entity.run_id,
+        facts=[
+            FactOut(
+                fact_id=fact.id,
+                attribute=fact.attribute,
+                value=fact.value,
+                unit=fact.unit,
+                raw_text=fact.raw_text,
+                fragment_id=fact.fragment_id,
+                status=fact.status.value,
+                run_id=fact.run_id,
+            )
+            for fact in item.facts
+        ],
+        relations=[
+            RelationOut(
+                relation_id=relation.id,
+                type=relation.type,
+                target_id=relation.target_id,
+                fragment_id=relation.fragment_id,
+                status=relation.status.value,
+                run_id=relation.run_id,
+            )
+            for relation in item.relations
+        ],
+    )
+
+
 @dataclass(frozen=True)
 class McpUseCases:
     list_projects: ListProjects
@@ -195,6 +356,8 @@ class McpUseCases:
     get_fragments: GetFragments
     list_profiles: ListProfiles
     get_profile: GetProfile
+    propose_facts: ProposeFacts
+    list_facts: ListFacts
 
 
 def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
@@ -206,7 +369,8 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             "subject is treated with fragments_search, then read only what you need with "
             "fragments_get (by fragment_id) or fragments_read on a section. Reading a whole "
             "document page by page is the last resort. profile_read tells what may be "
-            "extracted. Facts must cite a fragment_id."
+            "extracted. Store what you extract with facts_propose: every fact cites a "
+            "fragment_id. Call facts_list first to see what is already stored."
         ),
     )
 
@@ -390,5 +554,86 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         except ProfileNotFoundError as error:
             raise ToolError(str(error)) from error
         return _profile_out(profile)
+
+    @server.tool(
+        annotations=_WRITES,
+        description=(
+            "Store extracted facts as proposed (a human validates them later in the app). "
+            "Read profile_read first and follow its method. "
+            "entities: [{key, type, label}], key is yours, local to this call (e.g. "
+            "'crit:C1'), type an entity type of the profile. "
+            "facts: [{entity, attribute, value, unit?, fragment_id, raw_text?}], one "
+            "attribute value each; entity is a key of entities or the id (integer) of an "
+            "entity already stored (facts_list); unit only for money (tax_basis) and "
+            "duration (duration_unit); raw_text the wording found in the fragment. "
+            "relations: [{type, source, target, fragment_id}], source and target like "
+            "entity. Every fact and relation cites the fragment_id it comes from. A new "
+            "entity needs a fact for each required attribute; an attribute without "
+            "many: true takes one fact per entity. "
+            f"At most {MAX_LINES_PER_PROPOSAL} lines in all per call. All or nothing: on "
+            "any error nothing is written and every faulty line is listed "
+            "(facts[3].value: ...); fix them and call again. The first write binds the "
+            "project to the profile. Returns run_id and the id of each new entity by key."
+        ),
+    )
+    def facts_propose(
+        project: str,
+        profile: str,
+        ctx: Context,
+        entities: list[EntityIn] | None = None,
+        facts: list[FactIn] | None = None,
+        relations: list[RelationIn] | None = None,
+        note: str | None = None,
+    ) -> ProposalOut:
+        name = open_project(project)
+        try:
+            result = use_cases.propose_facts.execute(
+                name,
+                profile,
+                _proposal(entities or [], facts or [], relations or []),
+                _client_info(ctx),
+                note,
+            )
+        except (
+            ProfileNotFoundError,
+            ProfileMismatchError,
+            ProposalRejectedError,
+            InvalidArgumentError,
+        ) as error:
+            raise ToolError(str(error)) from error
+        return ProposalOut(run_id=result.run_id, entity_ids=dict(result.entity_ids))
+
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "List the entities stored in a project, in id order, with their facts and the "
+            "relations they are the source of; check it before facts_propose to avoid "
+            "duplicates and to reuse entity ids. Filters: entity_type keeps entities of "
+            "that type; attribute and status (proposed, validated, rejected) keep only the "
+            "matching facts (status the relations too) and the entities having one. "
+            f"limit: 1 to {MAX_ENTITIES_PER_LIST} entities, default "
+            f"{DEFAULT_ENTITIES_PER_LIST}; total counts the matching entities; continue "
+            "with offset=next_offset until it is null."
+        ),
+    )
+    def facts_list(
+        project: str,
+        entity_type: str | None = None,
+        attribute: str | None = None,
+        status: str | None = None,
+        offset: int = 0,
+        limit: int = DEFAULT_ENTITIES_PER_LIST,
+    ) -> EntityPageOut:
+        name = open_project(project)
+        try:
+            fact_filter = FactFilter(entity_type, attribute, parse_status(status))
+            page = use_cases.list_facts.execute(name, fact_filter, offset, limit)
+        except InvalidArgumentError as error:
+            raise ToolError(str(error)) from error
+        return EntityPageOut(
+            entities=[_entity_out(item) for item in page.entities],
+            total=page.total,
+            next_offset=page.next_offset,
+        )
 
     return server

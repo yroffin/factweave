@@ -16,6 +16,7 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
+from factweave.application.facts import ListFacts, ProposeFacts
 from factweave.application.locks import ProjectLocks
 from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.progress import ImportProgressBoard
@@ -37,6 +38,7 @@ from factweave.infrastructure.filesystem_projects import FileSystemProjectReposi
 from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
 from factweave.infrastructure.settings import Settings
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
+from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
@@ -50,6 +52,7 @@ def build_app() -> FastAPI:
     profiles = YamlProfileRepository(settings.profiles_dir)  # a broken profile stops core
     projects = FileSystemProjectRepository(settings.projects_dir)
     store = SqliteDocumentStore(settings.projects_dir)
+    facts = SqliteFactStore(settings.projects_dir)
     files = FileSystemDocumentFiles(settings.projects_dir)
     converter = WordNormalizingConverter(
         DoclingServeConverter(settings.ingest_url, timeout_minutes=settings.import_timeout_min)
@@ -94,6 +97,8 @@ def build_app() -> FastAPI:
             get_fragments=GetFragments(store),
             list_profiles=ListProfiles(profiles),
             get_profile=GetProfile(profiles),
+            propose_facts=ProposeFacts(profiles, facts, SystemClock(), locks),
+            list_facts=ListFacts(facts),
         )
     )
     return create_app(

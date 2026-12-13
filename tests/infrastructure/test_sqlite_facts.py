@@ -1,0 +1,187 @@
+"""SqliteFactStore, and the documents whose fragments are cited, on a real database."""
+
+import sqlite3
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from fakes import sample_fragments
+
+from factweave.domain.documents import DocumentCitedError, DocumentFileName, FragmentFilter
+from factweave.domain.facts import (
+    EntityRef,
+    FactFilter,
+    FactStatus,
+    ProfileBinding,
+    Proposal,
+    ProposedEntity,
+    ProposedFactLine,
+    ProposedRelation,
+    RunInfo,
+)
+from factweave.domain.projects import ProjectName
+from factweave.infrastructure.sqlite_documents import MIGRATIONS, SqliteDocumentStore
+from factweave.infrastructure.sqlite_facts import SqliteFactStore
+
+DEMO = ProjectName("demo")
+NOW = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
+TENDER = ProfileBinding("tender", 2)
+
+
+@pytest.fixture
+def documents(tmp_path: Path) -> SqliteDocumentStore:
+    (tmp_path / "demo" / "files").mkdir(parents=True)
+    return SqliteDocumentStore(tmp_path)
+
+
+@pytest.fixture
+def facts(tmp_path: Path) -> SqliteFactStore:
+    return SqliteFactStore(tmp_path)
+
+
+def imported(documents: SqliteDocumentStore, name: str) -> list[int]:
+    """Import a document with two fragments; return their ids."""
+    document = documents.add(DEMO, DocumentFileName(name), NOW)
+    documents.complete(DEMO, document.id, sample_fragments(), "{}")
+    return [s.id for s in documents.fragments(DEMO, document.id, FragmentFilter(), 0, 50)]
+
+
+def vigy(first: int, second: int) -> Proposal:
+    def line(key: str, attribute: str, value: object, fragment: int) -> ProposedFactLine:
+        return ProposedFactLine(EntityRef(key=key), attribute, value, fragment)  # type: ignore[arg-type]
+
+    return Proposal(
+        entities=(
+            ProposedEntity("cons", "consultation", "Vigy"),
+            ProposedEntity("deadline", "milestone", "Submission deadline"),
+        ),
+        facts=(
+            line("cons", "buyer", "Commune de Vigy", first),
+            ProposedFactLine(
+                EntityRef(key="cons"), "estimated_amount", 47500.0, first, "HT", "47 500,00 € HT"
+            ),
+            line("deadline", "kind", "submission_deadline", second),
+        ),
+        relations=(
+            ProposedRelation(
+                "HAS_MILESTONE", EntityRef(key="cons"), EntityRef(key="deadline"), second
+            ),
+        ),
+    )
+
+
+def test_reading_never_creates_the_database(facts: SqliteFactStore, tmp_path: Path) -> None:
+    assert facts.bound_profile(DEMO) is None
+    assert facts.entity_types(DEMO, {1}) == {}
+    assert facts.existing_fragments(DEMO, {1}) == set()
+    assert facts.count_entities(DEMO, FactFilter()) == 0
+    assert facts.entities(DEMO, FactFilter(), 0, 20) == []
+    assert not (tmp_path / "demo" / "db.sqlite").exists()
+
+
+def test_write_stores_a_run_its_entities_facts_and_relations(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    assert facts.existing_fragments(DEMO, {first, second, 999}) == {first, second}
+    result = facts.write(DEMO, TENDER, RunInfo(NOW, "claude", "1.2", "note"), vigy(first, second))
+    assert facts.bound_profile(DEMO) == TENDER
+    cons, deadline = result.entity_ids["cons"], result.entity_ids["deadline"]
+    assert facts.entity_types(DEMO, {cons, deadline, 999}) == {
+        cons: "consultation",
+        deadline: "milestone",
+    }
+    [consultation, milestone] = facts.entities(DEMO, FactFilter(), 0, 20)
+    assert (consultation.entity.label, consultation.entity.run_id) == ("Vigy", result.run_id)
+    assert [(f.attribute, f.value, f.unit, f.raw_text) for f in consultation.facts] == [
+        ("buyer", "Commune de Vigy", None, None),
+        ("estimated_amount", 47500.0, "HT", "47 500,00 € HT"),
+    ]
+    assert consultation.facts[0].created_at == NOW
+    [relation] = consultation.relations
+    assert (relation.type, relation.target_id, relation.fragment_id) == (
+        "HAS_MILESTONE",
+        deadline,
+        second,
+    )
+    assert milestone.relations == ()
+    statuses = {
+        consultation.entity.status,
+        *(f.status for f in consultation.facts),
+        relation.status,
+    }
+    assert statuses == {FactStatus.PROPOSED}
+
+
+def test_the_first_binding_stays(documents: SqliteDocumentStore, facts: SqliteFactStore) -> None:
+    first, second = imported(documents, "rc.pdf")
+    facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    facts.write(DEMO, ProfileBinding("tender", 3), RunInfo(NOW), vigy(first, second))
+    assert facts.bound_profile(DEMO) == TENDER
+
+
+def test_entities_filter_and_paginate(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    assert facts.count_entities(DEMO, FactFilter()) == 4
+    assert [e.entity.id for e in facts.entities(DEMO, FactFilter(), 1, 2)] == [2, 3]
+    milestones = FactFilter(entity_type="milestone")
+    assert facts.count_entities(DEMO, milestones) == 2
+    by_attribute = FactFilter(attribute="buyer")
+    assert facts.count_entities(DEMO, by_attribute) == 2
+    [found, _] = facts.entities(DEMO, by_attribute, 0, 20)
+    assert [f.attribute for f in found.facts] == ["buyer"]
+    assert len(found.relations) == 1  # relations are not filtered by attribute
+    validated = FactFilter(status=FactStatus.VALIDATED)
+    assert facts.count_entities(DEMO, validated) == 0
+    assert facts.entities(DEMO, validated, 0, 20) == []
+
+
+def test_a_cited_document_cannot_be_deleted_or_reimported(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    imported(documents, "cctp.pdf")
+    facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    [rc, cctp] = documents.list(DEMO)
+    with pytest.raises(
+        DocumentCitedError, match=r"^Document rc\.pdf has 4 facts: delete them first$"
+    ):
+        documents.delete(DEMO, rc.id)
+    with pytest.raises(DocumentCitedError, match=r"Document rc\.pdf has 4 facts"):
+        documents.restart(DEMO, rc.id)
+    assert documents.get(DEMO, rc.id) == rc  # nothing changed
+    documents.restart(DEMO, cctp.id)  # a document with no cited fragment is unaffected
+    documents.fail(DEMO, cctp.id, "x")
+    documents.delete(DEMO, cctp.id)
+
+
+def test_a_version_5_database_gets_the_fact_tables_and_keeps_its_documents(
+    documents: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    path = tmp_path / "demo" / "db.sqlite"
+    with sqlite3.connect(path) as db:  # what a core knowing migrations 1 to 5 created
+        for migration in MIGRATIONS[:5]:
+            for statement in migration:
+                db.execute(statement)
+        db.execute(
+            "INSERT INTO document (id, file_name, status, imported_at)"
+            " VALUES (1, 'rc.pdf', 'imported', ?)",
+            (NOW.isoformat(),),
+        )
+        db.execute(
+            "INSERT INTO fragment (id, document_id, position, text, headings, pages, item_refs)"
+            " VALUES (7, 1, 0, 'Le délai', '[]', '[2]', '[]')"
+        )
+        db.execute("PRAGMA user_version = 5")
+    before = documents.list(DEMO)
+    assert [(d.id, d.fragment_count) for d in before] == [(1, 1)]
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+        rows = db.execute("SELECT id, document_id, text FROM fragment").fetchall()
+    assert {"project_profile", "run", "entity", "fact", "relation"} <= tables
+    assert rows == [(7, 1, "Le délai")]

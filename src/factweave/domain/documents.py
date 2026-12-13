@@ -276,6 +276,16 @@ class DocumentIsImportingError(Exception):
         self.file_name = file_name
 
 
+class DocumentCitedError(Exception):
+    """Facts or relations cite fragments of the document: it cannot be deleted or
+    re-imported."""
+
+    def __init__(self, file_name: DocumentFileName, count: int) -> None:
+        super().__init__(f"Document {file_name} has {count} facts: delete them first")
+        self.file_name = file_name
+        self.count = count
+
+
 class DocumentFileNotRemovedError(Exception):
     """The document is deleted, but its original file could not be removed."""
 
@@ -370,8 +380,9 @@ class DocumentStore(Protocol):
         """Delete the fragments, the JSON and the durations and set the status to
         `importing`, atomically.
 
-        Raise DocumentNotFoundError, or DocumentImportingError if it is already importing
-        (checked in the same transaction, so two re-imports cannot both start).
+        Raise DocumentNotFoundError, DocumentImportingError if it is already importing
+        (checked in the same transaction, so two re-imports cannot both start), or
+        DocumentCitedError if facts or relations cite its fragments.
         """
         ...
 
@@ -382,8 +393,9 @@ class DocumentStore(Protocol):
     def delete(self, project: ProjectName, document_id: int) -> DocumentFileName:
         """Delete the document, its fragments and its JSON atomically; return its file name.
 
-        Raise DocumentNotFoundError, or DocumentIsImportingError if it is importing
-        (checked in the same transaction). Its ids are never given again.
+        Raise DocumentNotFoundError, DocumentIsImportingError if it is importing, or
+        DocumentCitedError if facts or relations cite its fragments (checked in the same
+        transaction). Its ids are never given again.
         """
         ...
 

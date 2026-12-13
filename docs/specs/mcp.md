@@ -1,8 +1,9 @@
 # Spec: MCP server
 
 `core` serves the Model Context Protocol so the user's MCP client (Claude Desktop,
-Claude Code...) can read the projects. The AI runs in the client; `core` never calls a
-model (ADR 0001). Every tool is read-only.
+Claude Code...) can read the projects and store the facts it extracts. The AI runs in
+the client; `core` never calls a model (ADR 0001). Every tool is read-only except
+`facts_propose`, the only one that writes.
 
 ## Endpoint
 - Streamable HTTP on `/mcp` of the `core` app: `http://localhost:9000/mcp` with docker
@@ -21,17 +22,23 @@ A failed call is an MCP tool error (`isError: true`) whose text is
 - `Fragment <id> not found`: no fragment with that id in the project;
 - `Profile <name> not found`: no profile with that name;
 - `limit: must be between 1 and 50, got <n>`, `offset: must be 0 or more, got <n>`;
-- `query: no word to search`, `fragment_ids: must hold 1 to 20 ids, got <n>`.
+- `query: no word to search`, `fragment_ids: must hold 1 to 20 ids, got <n>`;
+- `Project <name> uses profile <profile>`, a refused proposal and the other errors of
+  `facts_propose` and `facts_list` (see below).
 
 ## Reading strategy
 The server instructions and the tool descriptions tell the client how to read a
 project without reading every fragment: `document_outline` first, then
 `fragments_search` to find where a subject is treated, then `fragments_get` on the
 hits or `fragments_read` on a section. Reading a whole document page by page is the
-last resort.
+last resort. They also tell the client to store what it extracts with
+`facts_propose`, every fact citing a `fragment_id`, after checking `facts_list`.
 
 ## Tools
 Each tool returns structured content; a list is returned as `{"result": [...]}`.
+
+The annotations of every tool say it is read-only, idempotent and closed-world, except
+`facts_propose`: not read-only, not destructive, not idempotent, closed-world.
 
 ### `projects_list()`
 The project names, sorted (see projects.md). `[]` when there is none.
@@ -132,3 +139,40 @@ client to follow every rule of `method`.
 | `checks`         | Each with `id` and `description`                               |
 
 Everything is in file order.
+
+### `facts_propose(project, profile, entities?, facts?, relations?, note?)`
+Stores a proposal as proposed facts, all or nothing (see facts.md for the checks and
+the error format).
+
+| Argument    | Content                                                                 |
+|-------------|-------------------------------------------------------------------------|
+| `profile`   | Profile name; the project's first write binds it to that profile        |
+| `entities`  | `[{key, type, label}]`                                                  |
+| `facts`     | `[{entity, attribute, value, unit?, fragment_id, raw_text?}]`; `entity` is a key of `entities` (string) or an existing entity id (integer) |
+| `relations` | `[{type, source, target, fragment_id}]`; `source` and `target` like `entity` |
+| `note`      | Free text kept with the run                                             |
+
+1 to 500 lines in all. Response: `run_id` and `entity_ids`, the id of each new entity
+by key.
+
+Errors:
+- `Profile <name> not found`;
+- `Project <name> uses profile <profile>`;
+- `proposal: must hold 1 to 500 lines (entities, facts and relations), got <n>`;
+- `Nothing written; fix these lines and call again:` followed by one line per error
+  (`facts[12].value: ... (allowed: ...)`).
+
+The run keeps the name and version the client gives in its MCP client info, if any.
+
+### `facts_list(project, entity_type?, attribute?, status?, offset?, limit?)`
+The entities of the project with their facts and relations, filtered and paginated as
+in facts.md, Listing (`limit` 1 to 50, default 20).
+
+Response:
+- `entities`: each with `id`, `type`, `label`, `status`, `run_id`, then:
+  - `facts`: each with `fact_id`, `attribute`, `value`, `unit`, `raw_text`,
+    `fragment_id`, `status`, `run_id`;
+  - `relations` (those it is the source of): each with `relation_id`, `type`,
+    `target_id`, `fragment_id`, `status`, `run_id`;
+- `total`: number of matching entities;
+- `next_offset`: the `offset` of the next page; `null` after the last entity.

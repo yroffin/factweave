@@ -4,13 +4,14 @@ import builtins
 import json
 import sqlite3
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from factweave.domain.documents import (
     Document,
+    DocumentCitedError,
     DocumentFileName,
     DocumentImportingError,
     DocumentIsImportingError,
@@ -128,6 +129,65 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         """,
         "INSERT INTO fragment_fts (fragment_fts) VALUES ('rebuild')",
     ),
+    (
+        # Facts proposed over MCP (spec: facts.md). AUTOINCREMENT: ids never given again.
+        # A project is bound to one profile by its first write: one row at most.
+        """
+        CREATE TABLE project_profile (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            name TEXT NOT NULL,
+            version INTEGER NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE run (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            client_name TEXT,
+            client_version TEXT,
+            note TEXT
+        )
+        """,
+        """
+        CREATE TABLE entity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            type TEXT NOT NULL,
+            label TEXT NOT NULL,
+            run_id INTEGER NOT NULL REFERENCES run (id),
+            status TEXT NOT NULL CHECK (status IN ('proposed', 'validated', 'rejected'))
+        )
+        """,
+        """
+        CREATE TABLE fact (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_id INTEGER NOT NULL REFERENCES entity (id),
+            attribute TEXT NOT NULL,
+            value TEXT NOT NULL,
+            unit TEXT,
+            raw_text TEXT,
+            fragment_id INTEGER NOT NULL REFERENCES fragment (id),
+            run_id INTEGER NOT NULL REFERENCES run (id),
+            status TEXT NOT NULL CHECK (status IN ('proposed', 'validated', 'rejected')),
+            created_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE relation (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            type TEXT NOT NULL,
+            source_id INTEGER NOT NULL REFERENCES entity (id),
+            target_id INTEGER NOT NULL REFERENCES entity (id),
+            fragment_id INTEGER NOT NULL REFERENCES fragment (id),
+            run_id INTEGER NOT NULL REFERENCES run (id),
+            status TEXT NOT NULL CHECK (status IN ('proposed', 'validated', 'rejected'))
+        )
+        """,
+        "CREATE INDEX fact_entity ON fact (entity_id)",
+        "CREATE INDEX fact_fragment ON fact (fragment_id)",
+        "CREATE INDEX relation_source ON relation (source_id)",
+        "CREATE INDEX relation_target ON relation (target_id)",
+        "CREATE INDEX relation_fragment ON relation (fragment_id)",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -216,34 +276,61 @@ def migrate(connection: sqlite3.Connection, path: Path) -> None:
         connection.execute("COMMIT")
 
 
+@contextmanager
+def connect(path: Path) -> Iterator[sqlite3.Connection]:
+    """A connection to a project database, its schema up to date, foreign keys on."""
+    connection = sqlite3.connect(path, timeout=10, isolation_level=None)
+    try:
+        migrate(connection, path)  # before foreign keys: tables may be rebuilt
+        connection.execute("PRAGMA foreign_keys = ON")
+        yield connection
+    finally:
+        connection.close()
+
+
+@contextmanager
+def write_transaction(path: Path) -> Iterator[sqlite3.Connection]:
+    """A connection in a transaction holding the write lock (BEGIN IMMEDIATE)."""
+    with connect(path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield connection
+        except BaseException:
+            connection.execute("ROLLBACK")
+            raise
+        connection.execute("COMMIT")
+
+
+def database_path(projects_root: Path, project: ProjectName) -> Path:
+    return projects_root / project.value / DATABASE_FILE
+
+
+def _citation_count(connection: sqlite3.Connection, document_id: int) -> int:
+    """Facts and relations citing a fragment of the document."""
+    row = connection.execute(
+        """
+        SELECT (SELECT COUNT(*) FROM fact WHERE fragment_id IN
+                   (SELECT id FROM fragment WHERE document_id = :document))
+             + (SELECT COUNT(*) FROM relation WHERE fragment_id IN
+                   (SELECT id FROM fragment WHERE document_id = :document))
+        """,
+        {"document": document_id},
+    ).fetchone()
+    return int(row[0])
+
+
 class SqliteDocumentStore:
     def __init__(self, projects_root: Path) -> None:
         self._root = projects_root
 
     def _path(self, project: ProjectName) -> Path:
-        return self._root / project.value / DATABASE_FILE
+        return database_path(self._root, project)
 
-    @contextmanager
-    def _connect(self, project: ProjectName) -> Iterator[sqlite3.Connection]:
-        path = self._path(project)
-        connection = sqlite3.connect(path, timeout=10, isolation_level=None)
-        try:
-            migrate(connection, path)  # before foreign keys: tables may be rebuilt
-            connection.execute("PRAGMA foreign_keys = ON")
-            yield connection
-        finally:
-            connection.close()
+    def _connect(self, project: ProjectName) -> AbstractContextManager[sqlite3.Connection]:
+        return connect(self._path(project))
 
-    @contextmanager
-    def _transaction(self, project: ProjectName) -> Iterator[sqlite3.Connection]:
-        with self._connect(project) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                yield connection
-            except BaseException:
-                connection.execute("ROLLBACK")
-                raise
-            connection.execute("COMMIT")
+    def _transaction(self, project: ProjectName) -> AbstractContextManager[sqlite3.Connection]:
+        return write_transaction(self._path(project))
 
     def add(
         self, project: ProjectName, file_name: DocumentFileName, imported_at: datetime
@@ -473,6 +560,9 @@ class SqliteDocumentStore:
                 raise DocumentNotFoundError(document_id)
             if row[1] == DocumentStatus.IMPORTING.value:
                 raise DocumentImportingError(DocumentFileName(row[0]))
+            citations = _citation_count(connection, document_id)
+            if citations:
+                raise DocumentCitedError(DocumentFileName(row[0]), citations)
             connection.execute("DELETE FROM fragment WHERE document_id = ?", (document_id,))
             connection.execute("DELETE FROM docling_document WHERE document_id = ?", (document_id,))
             connection.execute(
@@ -507,6 +597,9 @@ class SqliteDocumentStore:
             file_name = DocumentFileName(row[0])
             if row[1] == DocumentStatus.IMPORTING.value:
                 raise DocumentIsImportingError(file_name)
+            citations = _citation_count(connection, document_id)
+            if citations:
+                raise DocumentCitedError(file_name, citations)
             connection.execute("DELETE FROM fragment WHERE document_id = ?", (document_id,))
             connection.execute("DELETE FROM docling_document WHERE document_id = ?", (document_id,))
             connection.execute("DELETE FROM document WHERE id = ?", (document_id,))

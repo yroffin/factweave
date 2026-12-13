@@ -282,6 +282,40 @@ async def test_delete_removes_the_document_its_fragments_and_file(make_ui: MakeU
     assert counts == [0, 0, 0]
 
 
+def cite_first_fragment(world: UiWorld) -> None:
+    """Store a fact citing the first fragment of the project, as facts_propose would."""
+    with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
+        db.execute("INSERT INTO run (id, created_at) VALUES (1, ?)", (NOW.isoformat(),))
+        db.execute(
+            "INSERT INTO entity (id, type, label, run_id, status)"
+            " VALUES (1, 'consultation', 'Vigy', 1, 'proposed')"
+        )
+        db.execute(
+            "INSERT INTO fact (entity_id, attribute, value, fragment_id, run_id, status,"
+            " created_at) VALUES (1, 'buyer', '\"Vigy\"', (SELECT MIN(id) FROM fragment), 1,"
+            " 'proposed', ?)",
+            (NOW.isoformat(),),
+        )
+
+
+async def test_a_cited_document_is_neither_deleted_nor_reimported(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF")
+        await wait_for(user, "imported", marker="status-imported")
+        cite_first_fragment(world)
+        user.find(marker="delete").click()
+        await user.should_see("Delete sample.pdf?", marker="confirm-title")
+        user.find(marker="confirm-delete").click()
+        await user.should_see("Document sample.pdf has 1 facts: delete them first")
+        user.find(marker="reimport").click()
+        await user.should_see("Document sample.pdf has 1 facts: delete them first")
+        await user.should_see("imported", marker="status-imported")
+    assert (world.root / "demo" / "files" / "sample.pdf").exists()
+
+
 async def test_delete_project_needs_its_exact_name(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)

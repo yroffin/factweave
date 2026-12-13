@@ -19,6 +19,7 @@ from factweave.application.projects import DeleteProject
 from factweave.domain.documents import (
     Document,
     DocumentAlreadyExistsError,
+    DocumentCitedError,
     DocumentFileNotRemovedError,
     DocumentImportingError,
     DocumentIsImportingError,
@@ -108,7 +109,7 @@ class ProjectPage:
                     document = await run.io_bound(
                         self._reimport_document.execute, project, document_id
                     )
-                except (DocumentNotFoundError, DocumentImportingError) as error:
+                except (DocumentNotFoundError, DocumentImportingError, DocumentCitedError) as error:
                     ui.notify(str(error), type="negative")
                     return
                 start_import(document)
@@ -122,7 +123,11 @@ class ProjectPage:
                     return
                 try:
                     await run.io_bound(self._delete_document.execute, project, document.id)
-                except (DocumentNotFoundError, DocumentIsImportingError) as error:
+                except (
+                    DocumentNotFoundError,
+                    DocumentIsImportingError,
+                    DocumentCitedError,
+                ) as error:
                     ui.notify(str(error), type="negative")
                 except DocumentFileNotRemovedError as error:
                     ui.notify(str(error), type="warning")

@@ -3,6 +3,7 @@
 import threading
 import unicodedata
 from collections.abc import Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -28,6 +29,19 @@ from factweave.domain.documents import (
     SearchPage,
     SearchTerm,
     StoredFragment,
+)
+from factweave.domain.facts import (
+    Entity,
+    EntityFacts,
+    EntityRef,
+    Fact,
+    FactFilter,
+    FactStatus,
+    ProfileBinding,
+    Proposal,
+    ProposalResult,
+    Relation,
+    RunInfo,
 )
 from factweave.domain.profiles import (
     AttributeKind,
@@ -428,3 +442,106 @@ class InMemoryProfileRepository:
 
     def names(self) -> list[str]:
         return sorted(self._profiles)
+
+
+class InMemoryFactStore:
+    """Facts of each project in memory; `fragments` are the fragment ids that exist."""
+
+    def __init__(self, fragments: set[int] | None = None) -> None:
+        self.fragments = fragments or set()
+        self.bindings: dict[ProjectName, ProfileBinding] = {}
+        self.runs: list[tuple[ProjectName, RunInfo]] = []
+        self.stored: dict[ProjectName, list[EntityFacts]] = {}
+        self._next_id = 1
+
+    def _id(self) -> int:
+        self._next_id += 1
+        return self._next_id - 1
+
+    def bound_profile(self, project: ProjectName) -> ProfileBinding | None:
+        return self.bindings.get(project)
+
+    def entity_types(self, project: ProjectName, entity_ids: AbstractSet[int]) -> dict[int, str]:
+        return {
+            item.entity.id: item.entity.type
+            for item in self.stored.get(project, [])
+            if item.entity.id in entity_ids
+        }
+
+    def existing_fragments(self, project: ProjectName, fragment_ids: AbstractSet[int]) -> set[int]:
+        return set(fragment_ids) & self.fragments
+
+    def write(
+        self, project: ProjectName, binding: ProfileBinding, run: RunInfo, proposal: Proposal
+    ) -> ProposalResult:
+        self.bindings.setdefault(project, binding)
+        self.runs.append((project, run))
+        run_id = len(self.runs)
+        stored = self.stored.setdefault(project, [])
+        ids = {e.key: self._id() for e in proposal.entities}
+        for e in proposal.entities:
+            entity = Entity(ids[e.key], e.type, e.label, run_id, FactStatus.PROPOSED)
+            stored.append(EntityFacts(entity, (), ()))
+
+        def resolve(ref: EntityRef) -> int:
+            return ids[ref.key] if ref.key is not None else int(ref.entity_id or 0)
+
+        for index, item in enumerate(stored):
+            facts = tuple(
+                Fact(
+                    self._id(),
+                    item.entity.id,
+                    f.attribute,
+                    f.value,
+                    f.unit,
+                    f.raw_text,
+                    f.fragment_id,
+                    run_id,
+                    FactStatus.PROPOSED,
+                    run.created_at,
+                )
+                for f in proposal.facts
+                if resolve(f.entity) == item.entity.id
+            )
+            relations = tuple(
+                Relation(
+                    self._id(),
+                    r.type,
+                    item.entity.id,
+                    resolve(r.target),
+                    r.fragment_id,
+                    run_id,
+                    FactStatus.PROPOSED,
+                )
+                for r in proposal.relations
+                if resolve(r.source) == item.entity.id
+            )
+            stored[index] = replace(
+                item, facts=item.facts + facts, relations=item.relations + relations
+            )
+        return ProposalResult(run_id, ids)
+
+    def _matching(self, project: ProjectName, fact_filter: FactFilter) -> list[EntityFacts]:
+        found = []
+        for item in self.stored.get(project, []):
+            if fact_filter.entity_type not in (None, item.entity.type):
+                continue
+            facts = tuple(
+                f
+                for f in item.facts
+                if fact_filter.attribute in (None, f.attribute)
+                and fact_filter.status in (None, f.status)
+            )
+            if fact_filter.narrows_facts and not facts:
+                continue
+            relations = tuple(r for r in item.relations if fact_filter.status in (None, r.status))
+            found.append(EntityFacts(item.entity, facts, relations))
+        return found
+
+    def count_entities(self, project: ProjectName, fact_filter: FactFilter) -> int:
+        return len(self._matching(project, fact_filter))
+
+    def entities(
+        self, project: ProjectName, fact_filter: FactFilter, offset: int, limit: int
+    ) -> list[EntityFacts]:
+        return self._matching(project, fact_filter)[offset : offset + limit]

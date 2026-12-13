@@ -16,7 +16,7 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
-from factweave.application.facts import ListFacts, ProposeFacts
+from factweave.application.facts import ListFacts, ProposeFacts, ReadFactsOverview
 from factweave.application.locks import ProjectLocks
 from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.progress import ImportProgressBoard
@@ -28,9 +28,16 @@ from factweave.application.projects import (
 )
 from factweave.application.reading import (
     GetFragments,
+    LocateFragment,
     OutlineDocument,
     ReadFragments,
     SearchFragments,
+)
+from factweave.application.review import (
+    ResolveConflict,
+    ReviewEntity,
+    ReviewFact,
+    ReviewRelation,
 )
 from factweave.infrastructure.docling_serve import DoclingServeConverter
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles, SystemClock
@@ -41,6 +48,7 @@ from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
+from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.word_normalization import WordNormalizingConverter
@@ -84,6 +92,20 @@ def build_app() -> FastAPI:
             read_fragments=ReadFragments(store),
             read_docling_json=ReadDoclingJson(store),
             read_docling_items=ReadDoclingItems(store),
+            locate_fragment=LocateFragment(store),
+        )
+    )
+    facts_page = FactsPage(
+        FactsPageUseCases(
+            open_project=OpenProject(projects),
+            list_facts=ListFacts(facts, profiles),
+            read_overview=ReadFactsOverview(facts, profiles),
+            review_fact=ReviewFact(facts, SystemClock(), locks),
+            resolve_conflict=ResolveConflict(facts, profiles, SystemClock(), locks),
+            review_entity=ReviewEntity(facts, SystemClock(), locks),
+            review_relation=ReviewRelation(facts, SystemClock(), locks),
+            get_fragments=GetFragments(store),
+            list_documents=ListDocuments(store),
         )
     )
     mcp = create_mcp_server(
@@ -102,7 +124,7 @@ def build_app() -> FastAPI:
         )
     )
     return create_app(
-        Shell(home_page, project_page, document_page),
+        Shell(home_page, project_page, document_page, facts_page),
         mcp,
         on_startup=lambda: (
             PurgeDeletedProjects(projects).execute(),

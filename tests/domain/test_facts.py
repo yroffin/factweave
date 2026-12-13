@@ -290,6 +290,7 @@ def stored_fact(
         unit,
         None,
         fragment_id,
+        fragment_id,
         f"doc{fragment_id}.pdf",
         1,
         status,

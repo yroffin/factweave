@@ -78,7 +78,7 @@ def test_a_valid_proposal_is_written_as_one_run(store: InMemoryFactStore) -> Non
     result = propose(store).execute(DEMO, "tender", VIGY, ClientInfo("claude", "1.0"), "first")
     assert result.run_id == 1
     assert set(result.entity_ids) == {"cons", "deadline"}
-    assert store.runs == [(DEMO, RunInfo(FIXED_NOW, "claude", "1.0", "first"))]
+    assert store.runs_written == [(DEMO, RunInfo(FIXED_NOW, "claude", "1.0", "first"))]
     assert store.bindings[DEMO] == ProfileBinding("tender", 1)
     [consultation, milestone] = store.stored[DEMO]
     assert consultation.facts[0].value == "Commune de Vigy"  # normalised
@@ -97,7 +97,7 @@ def test_a_bad_proposal_writes_nothing_and_lists_every_error(store: InMemoryFact
     assert [str(e) for e in raised.value.errors] == [
         "facts[2].value: 'AO' is not in vocabulary procedure (allowed: MAPA, OPEN_TENDER, OTHER)"
     ]
-    assert store.runs == []
+    assert store.runs_written == []
     assert DEMO not in store.bindings
 
 
@@ -112,7 +112,7 @@ def test_a_project_bound_to_a_profile_refuses_another(store: InMemoryFactStore) 
     propose(store).execute(DEMO, "tender", VIGY)
     with pytest.raises(ProfileMismatchError, match="Project demo uses profile tender"):
         propose(store).execute(DEMO, "audit", VIGY)
-    assert len(store.runs) == 1
+    assert len(store.runs_written) == 1
 
 
 def test_an_unknown_profile(store: InMemoryFactStore) -> None:
@@ -156,7 +156,7 @@ def test_a_single_attribute_takes_one_fact_per_fragment_across_calls(
     assert [str(e) for e in raised.value.errors] == [
         f"facts[0].attribute: entity {cons} already has 'buyer' from fragment 1"
     ]
-    assert len(store.runs) == 1
+    assert len(store.runs_written) == 1
     from_another = Proposal(facts=(line(cons, "buyer", "Mairie de Vigy", 2),))
     assert propose(store).execute(DEMO, "tender", from_another).run_id == 2
 
@@ -183,7 +183,7 @@ def test_a_project_bound_to_an_older_version_is_bound_to_the_newer(
         ProfileVersionError, match="Project demo uses profile tender v3; core has v1"
     ):
         propose(store).execute(DEMO, "tender", VIGY)
-    assert len(store.runs) == 2
+    assert len(store.runs_written) == 2
 
 
 def test_list_facts_groups_the_facts_of_an_attribute(store: InMemoryFactStore) -> None:

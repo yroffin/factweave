@@ -1,11 +1,14 @@
 """Use cases on facts: propose them over MCP, list them (spec: docs/specs/facts.md)."""
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from enum import StrEnum
 
 from factweave.application.locks import ProjectLocks
 from factweave.application.reading import InvalidArgumentError, check_page
 from factweave.domain.documents import Clock
 from factweave.domain.facts import (
+    Agreement,
     EntityAttributes,
     EntityFactsPage,
     FactFilter,
@@ -17,13 +20,16 @@ from factweave.domain.facts import (
     Proposal,
     ProposalRejectedError,
     ProposalResult,
+    Run,
     RunInfo,
+    StatusCount,
     group_facts,
     normalise_proposal,
     validate_proposal,
 )
 from factweave.domain.profiles import Profile, ProfileNotFoundError, ProfileRepository
 from factweave.domain.projects import ProjectName
+from factweave.domain.review import review_order, type_order
 
 MAX_LINES_PER_PROPOSAL = 500
 DEFAULT_ENTITIES_PER_LIST = 20
@@ -115,12 +121,51 @@ def parse_status(raw: str | None) -> FactStatus | None:
         raise InvalidArgumentError("status", f"must be one of {allowed}, got {raw!r}") from error
 
 
+def bound_profile(
+    store: FactStore, profiles: ProfileRepository, project: ProjectName
+) -> Profile | None:
+    """The profile the project is bound to; None before the first write or when that
+    profile is no longer loaded."""
+    binding = store.bound_profile(project)
+    if binding is None:
+        return None
+    try:
+        return profiles.get(binding.name)
+    except ProfileNotFoundError:
+        return None
+
+
+def many_attributes(profile: Profile | None) -> Callable[[str], set[str]]:
+    """The attributes marked `many` of an entity type of the profile."""
+
+    def many(entity_type: str) -> set[str]:
+        spec = None if profile is None else profile.entity_type(entity_type)
+        return set() if spec is None else {a.name for a in spec.attributes if a.many}
+
+    return many
+
+
+class EntityOrder(StrEnum):
+    ID = "id"
+    """Entity ids (MCP)."""
+    REVIEW = "review"
+    """Issues first by severity, then profile order (see review_order; the Facts page)."""
+
+
+def _conflicts(item: EntityAttributes) -> EntityAttributes | None:
+    """The entity with its attributes in conflict only; None when it has none."""
+    attributes = tuple(a for a in item.attributes if a.agreement is Agreement.CONFLICT)
+    return replace(item, attributes=attributes, relations=()) if attributes else None
+
+
 class ListFacts:
     """Entities of a project with their facts grouped by attribute (see group_facts) and
     their relations, filtered and paginated.
 
     The attributes marked `many` come from the profile the project is bound to; none
-    before the first write or when that profile is no longer loaded.
+    before the first write or when that profile is no longer loaded. In id order, the
+    store paginates; with `conflict_only` or in review order, every matching entity is
+    read, then filtered, sorted and paginated here.
 
     Raises InvalidArgumentError.
     """
@@ -129,36 +174,83 @@ class ListFacts:
         self._store = store
         self._profiles = profiles
 
-    def _bound_profile(self, project: ProjectName) -> Profile | None:
-        binding = self._store.bound_profile(project)
-        if binding is None:
-            return None
-        try:
-            return self._profiles.get(binding.name)
-        except ProfileNotFoundError:
-            return None
-
     def execute(
         self,
         project: ProjectName,
         fact_filter: FactFilter,
         offset: int = 0,
         limit: int = DEFAULT_ENTITIES_PER_LIST,
+        order: EntityOrder = EntityOrder.ID,
     ) -> EntityFactsPage:
         check_page(offset, limit, MAX_ENTITIES_PER_LIST)
         total = self._store.count_entities(project, fact_filter)
-        entities = self._store.entities(project, fact_filter, offset, limit)
-        profile = self._bound_profile(project) if entities else None
-
-        def many(entity_type: str) -> set[str]:
-            spec = None if profile is None else profile.entity_type(entity_type)
-            return set() if spec is None else {a.name for a in spec.attributes if a.many}
-
+        whole = fact_filter.conflict_only or order is EntityOrder.REVIEW
+        if whole:
+            entities = self._store.entities(project, fact_filter, 0, total) if total else []
+        else:
+            entities = self._store.entities(project, fact_filter, offset, limit)
+        profile = bound_profile(self._store, self._profiles, project) if entities else None
+        many = many_attributes(profile)
         grouped = [
             EntityAttributes(
                 item.entity, group_facts(item.facts, many(item.entity.type)), item.relations
             )
             for item in entities
         ]
-        next_offset = offset + len(entities)
+        if whole:
+            if fact_filter.conflict_only:
+                grouped = [kept for item in grouped if (kept := _conflicts(item)) is not None]
+            if order is EntityOrder.REVIEW:
+                grouped = review_order(profile, grouped)
+            total = len(grouped)
+            grouped = grouped[offset : offset + limit]
+        next_offset = offset + len(grouped)
         return EntityFactsPage(grouped, total, next_offset if next_offset < total else None)
+
+
+@dataclass(frozen=True)
+class TypeCounts:
+    """How many entities of one type are proposed, validated and rejected."""
+
+    entity_type: str
+    proposed: int = 0
+    validated: int = 0
+    rejected: int = 0
+
+
+@dataclass(frozen=True)
+class FactsOverview:
+    types: tuple[TypeCounts, ...]
+    """Types having an entity, in review order (issue first, then profile order)."""
+    runs: tuple[Run, ...]
+    """In id order."""
+
+    @property
+    def latest_run_id(self) -> int | None:
+        return self.runs[-1].id if self.runs else None
+
+
+def _type_counts(entity_type: str, counts: list[StatusCount]) -> TypeCounts:
+    by_status = {c.status: c.count for c in counts if c.entity_type == entity_type}
+    return TypeCounts(
+        entity_type,
+        by_status.get(FactStatus.PROPOSED, 0),
+        by_status.get(FactStatus.VALIDATED, 0),
+        by_status.get(FactStatus.REJECTED, 0),
+    )
+
+
+class ReadFactsOverview:
+    """Entity counts by type and status, and the runs of a project (the Facts page)."""
+
+    def __init__(self, store: FactStore, profiles: ProfileRepository) -> None:
+        self._store = store
+        self._profiles = profiles
+
+    def execute(self, project: ProjectName) -> FactsOverview:
+        counts = self._store.status_counts(project)
+        profile = bound_profile(self._store, self._profiles, project) if counts else None
+        types = type_order(profile, (c.entity_type for c in counts))
+        return FactsOverview(
+            tuple(_type_counts(name, counts) for name in types), tuple(self._store.runs(project))
+        )

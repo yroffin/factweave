@@ -365,11 +365,17 @@ class Fact:
     unit: str | None
     raw_text: str | None
     fragment_id: int
+    document_id: int
+    """Document holding the cited fragment."""
     document_name: str
-    """File name of the document holding the cited fragment."""
+    """File name of that document."""
     run_id: int
     status: FactStatus
     created_at: datetime
+    reviewed_at: datetime | None = None
+    """When a person last changed its status; None until then."""
+    review_note: str | None = None
+    """Why, as the reviewer wrote it (a rejection note)."""
 
 
 @dataclass(frozen=True)
@@ -378,9 +384,12 @@ class Relation:
     type: str
     source_id: int
     target_id: int
+    target_label: str
     fragment_id: int
     run_id: int
     status: FactStatus
+    reviewed_at: datetime | None = None
+    review_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -490,16 +499,30 @@ class EntityAttributes:
 
 @dataclass(frozen=True)
 class FactFilter:
-    """`entity_type` keeps entities of that type; `attribute` and `status` keep the
-    matching facts (`status` the relations too), and only the entities having one."""
+    """`entity_type` keeps entities of that type; `text` the entities whose label or one
+    of whose fact values contains it (case and accents ignored). `attribute`, `status`,
+    `run_id` and `document_id` (document of the cited fragment) keep the matching facts
+    (all but `attribute` the relations too), and only the entities having one.
+    `conflict_only` keeps the attributes in conflict, and only the entities having one."""
 
     entity_type: str | None = None
     attribute: str | None = None
     status: FactStatus | None = None
+    run_id: int | None = None
+    document_id: int | None = None
+    text: str | None = None
+    conflict_only: bool = False
 
     @property
     def narrows_facts(self) -> bool:
-        return self.attribute is not None or self.status is not None
+        return any(
+            value is not None
+            for value in (self.attribute, self.status, self.run_id, self.document_id)
+        )
+
+    @property
+    def narrows_relations(self) -> bool:
+        return any(value is not None for value in (self.status, self.run_id, self.document_id))
 
 
 @dataclass(frozen=True)
@@ -508,6 +531,43 @@ class EntityFactsPage:
     total: int = 0
     """Entities matching the filter."""
     next_offset: int | None = None
+
+
+@dataclass(frozen=True)
+class Run:
+    """One stored `facts_propose` call."""
+
+    id: int
+    info: RunInfo
+
+
+@dataclass(frozen=True)
+class StatusCount:
+    """How many entities of one type have one status."""
+
+    entity_type: str
+    status: FactStatus
+    count: int
+
+
+@dataclass(frozen=True)
+class StatusChange:
+    """A new status for one entity, fact or relation."""
+
+    id: int
+    status: FactStatus
+
+
+@dataclass(frozen=True)
+class Review:
+    """Status changes made by a person in one step, stamped `reviewed_at` with `note`
+    (facts and relations only: an entity keeps no review date)."""
+
+    reviewed_at: datetime
+    note: str | None = None
+    facts: tuple[StatusChange, ...] = ()
+    relations: tuple[StatusChange, ...] = ()
+    entities: tuple[StatusChange, ...] = ()
 
 
 class FactStore(Protocol):
@@ -548,4 +608,29 @@ class FactStore(Protocol):
     ) -> list[EntityFacts]:
         """The matching entities in id order, from `offset`, with their matching facts
         and relations in id order."""
+        ...
+
+    def fact(self, project: ProjectName, fact_id: int) -> Fact | None: ...
+
+    def relation(self, project: ProjectName, relation_id: int) -> Relation | None: ...
+
+    def entity(self, project: ProjectName, entity_id: int) -> EntityFacts | None:
+        """An entity with all its facts and the relations it is the source of."""
+        ...
+
+    def relations_of(self, project: ProjectName, entity_id: int) -> list[Relation]:
+        """The relations the entity is the source or the target of, in id order."""
+        ...
+
+    def apply_review(self, project: ProjectName, review: Review) -> None:
+        """Write every status change of a review atomically; facts and relations get its
+        date and note."""
+        ...
+
+    def status_counts(self, project: ProjectName) -> list[StatusCount]:
+        """Entities by type and status; types and statuses without entity are left out."""
+        ...
+
+    def runs(self, project: ProjectName) -> list[Run]:
+        """Every run, in id order."""
         ...

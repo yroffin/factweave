@@ -7,6 +7,7 @@ blocks the event loop.
 """
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -250,6 +251,10 @@ class FactOut(BaseModel):
     raw_text: str | None
     status: str
     run_id: int
+    reviewed_at: datetime | None
+    """When a person last changed the status; null until then."""
+    review_note: str | None
+    """The reviewer's note (why a fact was rejected): learn from it in later runs."""
 
 
 class ValueOut(BaseModel):
@@ -272,6 +277,8 @@ class RelationOut(BaseModel):
     fragment_id: int
     status: str
     run_id: int
+    reviewed_at: datetime | None
+    review_note: str | None
 
 
 class EntityOut(BaseModel):
@@ -341,6 +348,8 @@ def _attribute_out(group: AttributeFacts) -> AttributeFactsOut:
                         raw_text=fact.raw_text,
                         status=fact.status.value,
                         run_id=fact.run_id,
+                        reviewed_at=fact.reviewed_at,
+                        review_note=fact.review_note,
                     )
                     for fact in value.facts
                 ],
@@ -366,6 +375,8 @@ def _entity_out(item: EntityAttributes) -> EntityOut:
                 fragment_id=relation.fragment_id,
                 status=relation.status.value,
                 run_id=relation.run_id,
+                reviewed_at=relation.reviewed_at,
+                review_note=relation.review_note,
             )
             for relation in item.relations
         ],
@@ -641,7 +652,9 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             "value, each value with its facts (fragment_id, document); agreement counts the "
             "facts not rejected: single (one fact), confirmed (several facts, one value), "
             "conflict (several values), many (attribute with many: true), null (all "
-            "rejected). Filters: entity_type keeps entities of "
+            "rejected). status is changed only by a person in the app, never over MCP: "
+            "read review_note on rejected facts and relations to avoid the same mistakes. "
+            "Filters: entity_type keeps entities of "
             "that type; attribute and status (proposed, validated, rejected) keep only the "
             "matching facts (status the relations too) and the entities having one. "
             f"limit: 1 to {MAX_ENTITIES_PER_LIST} entities, default "

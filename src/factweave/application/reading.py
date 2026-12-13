@@ -200,3 +200,14 @@ class GetFragments:
                 raise FragmentNotFoundError(fragment_id)
         views = _capped_views([found[fragment_id] for fragment_id in fragment_ids])
         return FragmentSelection(views, fragment_ids[len(views) :])
+
+
+class LocateFragment:
+    """The offset of a fragment in its document, to read the document from it; None
+    when the fragment is not in that document."""
+
+    def __init__(self, store: DocumentStore) -> None:
+        self._store = store
+
+    def execute(self, project: ProjectName, document_id: int, fragment_id: int) -> int | None:
+        return self._store.fragment_offset(project, document_id, fragment_id)

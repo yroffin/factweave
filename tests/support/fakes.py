@@ -42,7 +42,11 @@ from factweave.domain.facts import (
     Proposal,
     ProposalResult,
     Relation,
+    Review,
+    Run,
     RunInfo,
+    StatusChange,
+    StatusCount,
 )
 from factweave.domain.profiles import (
     AttributeKind,
@@ -164,6 +168,12 @@ class InMemoryDocumentStore:
             FragmentLocation(s.fragment.position, s.fragment.headings, s.fragment.pages)
             for s in self.stored_fragments.get((project, document_id), [])
         ]
+
+    def fragment_offset(
+        self, project: ProjectName, document_id: int, fragment_id: int
+    ) -> int | None:
+        stored = self.stored_fragments.get((project, document_id), [])
+        return next((index for index, s in enumerate(stored) if s.id == fragment_id), None)
 
     def search(self, project: ProjectName, query: FragmentQuery) -> SearchPage:
         """Matches like the FTS5 index, without ranking: hits in document order."""
@@ -454,8 +464,10 @@ class InMemoryFactStore:
     ) -> None:
         self.fragments = fragments or set()
         self.documents = documents or {}
+        self.document_ids: dict[int, int] = {}
+        """Document id of some fragments (1 otherwise)."""
         self.bindings: dict[ProjectName, ProfileBinding] = {}
-        self.runs: list[tuple[ProjectName, RunInfo]] = []
+        self.runs_written: list[tuple[ProjectName, RunInfo]] = []
         self.stored: dict[ProjectName, list[EntityFacts]] = {}
         self._next_id = 1
 
@@ -495,8 +507,8 @@ class InMemoryFactStore:
         self, project: ProjectName, binding: ProfileBinding, run: RunInfo, proposal: Proposal
     ) -> ProposalResult:
         self.bindings[project] = binding
-        self.runs.append((project, run))
-        run_id = len(self.runs)
+        self.runs_written.append((project, run))
+        run_id = len(self.runs_written)
         stored = self.stored.setdefault(project, [])
         ids = {e.key: self._id() for e in proposal.entities}
         for e in proposal.entities:
@@ -506,6 +518,7 @@ class InMemoryFactStore:
         def resolve(ref: EntityRef) -> int:
             return ids[ref.key] if ref.key is not None else int(ref.entity_id or 0)
 
+        labels = {item.entity.id: item.entity.label for item in stored}
         for index, item in enumerate(stored):
             facts = tuple(
                 Fact(
@@ -516,6 +529,7 @@ class InMemoryFactStore:
                     f.unit,
                     f.raw_text,
                     f.fragment_id,
+                    self.document_ids.get(f.fragment_id, 1),
                     self.documents.get(f.fragment_id, "doc.pdf"),
                     run_id,
                     FactStatus.PROPOSED,
@@ -524,12 +538,16 @@ class InMemoryFactStore:
                 for f in proposal.facts
                 if resolve(f.entity) == item.entity.id
             )
+            entity = item.entity
+            if facts and entity.status is FactStatus.VALIDATED:
+                entity = replace(entity, status=FactStatus.PROPOSED)
             relations = tuple(
                 Relation(
                     self._id(),
                     r.type,
                     item.entity.id,
                     resolve(r.target),
+                    labels.get(resolve(r.target), ""),
                     r.fragment_id,
                     run_id,
                     FactStatus.PROPOSED,
@@ -538,7 +556,10 @@ class InMemoryFactStore:
                 if resolve(r.source) == item.entity.id
             )
             stored[index] = replace(
-                item, facts=item.facts + facts, relations=item.relations + relations
+                item,
+                entity=entity,
+                facts=item.facts + facts,
+                relations=item.relations + relations,
             )
         return ProposalResult(run_id, ids)
 
@@ -547,15 +568,29 @@ class InMemoryFactStore:
         for item in self.stored.get(project, []):
             if fact_filter.entity_type not in (None, item.entity.type):
                 continue
+            text = (fact_filter.text or "").strip().casefold()
+            if text and not (
+                text in item.entity.label.casefold()
+                or any(text in str(f.value).casefold() for f in item.facts)
+            ):
+                continue
             facts = tuple(
                 f
                 for f in item.facts
                 if fact_filter.attribute in (None, f.attribute)
                 and fact_filter.status in (None, f.status)
+                and fact_filter.run_id in (None, f.run_id)
+                and fact_filter.document_id in (None, f.document_id)
             )
             if fact_filter.narrows_facts and not facts:
                 continue
-            relations = tuple(r for r in item.relations if fact_filter.status in (None, r.status))
+            relations = tuple(
+                r
+                for r in item.relations
+                if fact_filter.status in (None, r.status)
+                and fact_filter.run_id in (None, r.run_id)
+                and fact_filter.document_id in (None, self.document_ids.get(r.fragment_id, 1))
+            )
             found.append(EntityFacts(item.entity, facts, relations))
         return found
 
@@ -566,3 +601,57 @@ class InMemoryFactStore:
         self, project: ProjectName, fact_filter: FactFilter, offset: int, limit: int
     ) -> list[EntityFacts]:
         return self._matching(project, fact_filter)[offset : offset + limit]
+
+    def fact(self, project: ProjectName, fact_id: int) -> Fact | None:
+        facts = (f for item in self.stored.get(project, []) for f in item.facts)
+        return next((f for f in facts if f.id == fact_id), None)
+
+    def relation(self, project: ProjectName, relation_id: int) -> Relation | None:
+        relations = (r for item in self.stored.get(project, []) for r in item.relations)
+        return next((r for r in relations if r.id == relation_id), None)
+
+    def entity(self, project: ProjectName, entity_id: int) -> EntityFacts | None:
+        items = self.stored.get(project, [])
+        return next((item for item in items if item.entity.id == entity_id), None)
+
+    def relations_of(self, project: ProjectName, entity_id: int) -> list[Relation]:
+        relations = [r for item in self.stored.get(project, []) for r in item.relations]
+        return sorted(
+            (r for r in relations if entity_id in (r.source_id, r.target_id)), key=lambda r: r.id
+        )
+
+    def apply_review(self, project: ProjectName, review: Review) -> None:
+        def changed(changes: tuple[StatusChange, ...]) -> dict[int, FactStatus]:
+            return {change.id: change.status for change in changes}
+
+        facts, relations, entities = (
+            changed(review.facts),
+            changed(review.relations),
+            changed(review.entities),
+        )
+        stamp = {"reviewed_at": review.reviewed_at, "review_note": review.note}
+        stored = self.stored[project]
+        for index, item in enumerate(stored):
+            stored[index] = EntityFacts(
+                replace(item.entity, status=entities.get(item.entity.id, item.entity.status)),
+                tuple(
+                    replace(f, status=facts[f.id], **stamp) if f.id in facts else f  # type: ignore[arg-type]
+                    for f in item.facts
+                ),
+                tuple(
+                    replace(r, status=relations[r.id], **stamp) if r.id in relations else r  # type: ignore[arg-type]
+                    for r in item.relations
+                ),
+            )
+
+    def status_counts(self, project: ProjectName) -> list[StatusCount]:
+        counts: dict[tuple[str, FactStatus], int] = {}
+        for item in self.stored.get(project, []):
+            key = (item.entity.type, item.entity.status)
+            counts[key] = counts.get(key, 0) + 1
+        return [StatusCount(t, s, n) for (t, s), n in sorted(counts.items())]
+
+    def runs(self, project: ProjectName) -> list[Run]:
+        return [
+            Run(index + 1, run) for index, (p, run) in enumerate(self.runs_written) if p == project
+        ]

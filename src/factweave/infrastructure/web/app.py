@@ -9,6 +9,7 @@ from nicegui import ui
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from factweave.infrastructure.web.document_page import DocumentPage
+from factweave.infrastructure.web.facts_page import FactsPage
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
 
@@ -17,11 +18,16 @@ class Shell:
     """Header shared by every page, and the routes below it."""
 
     def __init__(
-        self, home_page: HomePage, project_page: ProjectPage, document_page: DocumentPage
+        self,
+        home_page: HomePage,
+        project_page: ProjectPage,
+        document_page: DocumentPage,
+        facts_page: FactsPage,
     ) -> None:
         self._home_page = home_page
         self._project_page = project_page
         self._document_page = document_page
+        self._facts_page = facts_page
 
     def render(self) -> None:
         with ui.header():
@@ -31,6 +37,7 @@ class Shell:
                 "/": self._home_page.render,
                 "/projects/{name}": self._project_page.render,
                 "/projects/{name}/documents/{document_id}": self._document_page.render,
+                "/projects/{name}/facts": self._facts_page.render,
             }
         )
 

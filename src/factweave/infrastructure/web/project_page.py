@@ -83,6 +83,8 @@ class ProjectPage:
                 return
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label(str(project)).classes("text-2xl")
+                ui.space()
+                ui.link("Facts", f"/projects/{project}/facts").mark("facts-link")
                 ui.button(
                     "Delete project", on_click=lambda: self._confirm_project_deletion(page, project)
                 ).props("flat color=negative").mark("delete-project")

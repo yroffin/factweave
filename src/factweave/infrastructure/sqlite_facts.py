@@ -2,7 +2,9 @@
 
 import json
 import sqlite3
-from collections.abc import Set
+import unicodedata
+from collections.abc import Iterator, Set
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,10 +21,34 @@ from factweave.domain.facts import (
     Proposal,
     ProposalResult,
     Relation,
+    Review,
+    Run,
     RunInfo,
+    StatusChange,
+    StatusCount,
 )
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.sqlite_documents import connect, database_path, write_transaction
+
+_CONTAINS = "fw_contains"
+
+
+def _folded(text: str) -> str:
+    """Lower case without accents: "Délai" -> "delai"."""
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _contains(haystack: str | None, needle: str) -> bool:
+    return haystack is not None and _folded(needle) in _folded(haystack)
+
+
+@contextmanager
+def _reading(path: Path) -> Iterator[sqlite3.Connection]:
+    """A connection with the text filter function."""
+    with connect(path) as connection:
+        connection.create_function(_CONTAINS, 2, _contains, deterministic=True)
+        yield connection
 
 
 def _placeholders(count: int) -> str:
@@ -36,6 +62,12 @@ def _entity_where(fact_filter: FactFilter) -> tuple[str, list[object]]:
     if fact_filter.entity_type is not None:
         clauses.append("e.type = ?")
         parameters.append(fact_filter.entity_type)
+    if fact_filter.text is not None and fact_filter.text.strip():
+        clauses.append(
+            f"({_CONTAINS}(e.label, ?) OR EXISTS (SELECT 1 FROM fact t "
+            f"WHERE t.entity_id = e.id AND {_CONTAINS}(t.value, ?)))"
+        )
+        parameters += [fact_filter.text.strip()] * 2
     if fact_filter.narrows_facts:
         fact_where, fact_parameters = _fact_where(fact_filter)
         clauses.append(f"EXISTS (SELECT 1 FROM fact f WHERE f.entity_id = e.id{fact_where})")
@@ -53,7 +85,47 @@ def _fact_where(fact_filter: FactFilter) -> tuple[str, list[object]]:
     if fact_filter.status is not None:
         where += " AND f.status = ?"
         parameters.append(fact_filter.status.value)
+    if fact_filter.run_id is not None:
+        where += " AND f.run_id = ?"
+        parameters.append(fact_filter.run_id)
+    if fact_filter.document_id is not None:
+        where += " AND f.fragment_id IN (SELECT id FROM fragment WHERE document_id = ?)"
+        parameters.append(fact_filter.document_id)
     return where, parameters
+
+
+def _relation_where(fact_filter: FactFilter) -> tuple[str, list[object]]:
+    """Clauses (on relation alias r) and parameters keeping the matching relations."""
+    where = ""
+    parameters: list[object] = []
+    if fact_filter.status is not None:
+        where += " AND r.status = ?"
+        parameters.append(fact_filter.status.value)
+    if fact_filter.run_id is not None:
+        where += " AND r.run_id = ?"
+        parameters.append(fact_filter.run_id)
+    if fact_filter.document_id is not None:
+        where += " AND r.fragment_id IN (SELECT id FROM fragment WHERE document_id = ?)"
+        parameters.append(fact_filter.document_id)
+    return where, parameters
+
+
+_FACT_COLUMNS = """
+    f.id, f.entity_id, f.attribute, f.value, f.unit, f.raw_text, f.fragment_id,
+    d.id, d.file_name, f.run_id, f.status, f.created_at, f.reviewed_at, f.review_note
+"""
+_FACT_TABLES = """
+    fact f JOIN fragment g ON g.id = f.fragment_id JOIN document d ON d.id = g.document_id
+"""
+_RELATION_COLUMNS = """
+    r.id, r.type, r.source_id, r.target_id, t.label, r.fragment_id, r.run_id, r.status,
+    r.reviewed_at, r.review_note
+"""
+_RELATION_TABLES = "relation r JOIN entity t ON t.id = r.target_id"
+
+
+def _datetime(raw: str | None) -> datetime | None:
+    return None if raw is None else datetime.fromisoformat(raw)
 
 
 def _fact(row: tuple[Any, ...]) -> Fact:
@@ -65,10 +137,13 @@ def _fact(row: tuple[Any, ...]) -> Fact:
         unit=row[4],
         raw_text=row[5],
         fragment_id=row[6],
-        document_name=row[7],
-        run_id=row[8],
-        status=FactStatus(row[9]),
-        created_at=datetime.fromisoformat(row[10]),
+        document_id=row[7],
+        document_name=row[8],
+        run_id=row[9],
+        status=FactStatus(row[10]),
+        created_at=datetime.fromisoformat(row[11]),
+        reviewed_at=_datetime(row[12]),
+        review_note=row[13],
     )
 
 
@@ -78,9 +153,12 @@ def _relation(row: tuple[Any, ...]) -> Relation:
         type=row[1],
         source_id=row[2],
         target_id=row[3],
-        fragment_id=row[4],
-        run_id=row[5],
-        status=FactStatus(row[6]),
+        target_label=row[4],
+        fragment_id=row[5],
+        run_id=row[6],
+        status=FactStatus(row[7]),
+        reviewed_at=_datetime(row[8]),
+        review_note=row[9],
     )
 
 
@@ -193,6 +271,16 @@ class SqliteFactStore:
                     for fact in proposal.facts
                 ],
             )
+            existing = sorted(proposal.existing_entity_ids())
+            if existing:
+                # A validated entity with a new proposed fact is proposed again.
+                connection.execute(
+                    f"""
+                    UPDATE entity SET status = ?
+                    WHERE status = ? AND id IN ({_placeholders(len(existing))})
+                    """,
+                    [proposed, FactStatus.VALIDATED.value, *existing],
+                )
             connection.executemany(
                 """
                 INSERT INTO relation (type, source_id, target_id, fragment_id, run_id, status)
@@ -216,7 +304,7 @@ class SqliteFactStore:
         if not self._path(project).exists():
             return 0
         where, parameters = _entity_where(fact_filter)
-        with connect(self._path(project)) as connection:
+        with _reading(self._path(project)) as connection:
             row = connection.execute(
                 f"SELECT COUNT(*) FROM entity e WHERE {where}", parameters
             ).fetchone()
@@ -228,9 +316,9 @@ class SqliteFactStore:
         if not self._path(project).exists():
             return []
         where, parameters = _entity_where(fact_filter)
-        with connect(self._path(project)) as connection:
+        with _reading(self._path(project)) as connection:
             entities = [
-                Entity(row[0], row[1], row[2], row[3], FactStatus(row[4]))
+                _entity(row)
                 for row in connection.execute(
                     f"""
                     SELECT e.id, e.type, e.label, e.run_id, e.status FROM entity e
@@ -247,26 +335,19 @@ class SqliteFactStore:
                 _fact(row)
                 for row in connection.execute(
                     f"""
-                    SELECT f.id, f.entity_id, f.attribute, f.value, f.unit, f.raw_text,
-                        f.fragment_id, d.file_name, f.run_id, f.status, f.created_at
-                    FROM fact f
-                    JOIN fragment g ON g.id = f.fragment_id
-                    JOIN document d ON d.id = g.document_id
+                    SELECT {_FACT_COLUMNS} FROM {_FACT_TABLES}
                     WHERE f.entity_id IN ({_placeholders(len(ids))}){fact_where}
                     ORDER BY f.id
                     """,
                     [*ids, *fact_parameters],
                 ).fetchall()
             ]
-            relation_where = "" if fact_filter.status is None else " AND r.status = ?"
-            relation_parameters = [] if fact_filter.status is None else [fact_filter.status.value]
+            relation_where, relation_parameters = _relation_where(fact_filter)
             relations = [
                 _relation(row)
                 for row in connection.execute(
                     f"""
-                    SELECT r.id, r.type, r.source_id, r.target_id, r.fragment_id, r.run_id,
-                        r.status
-                    FROM relation r
+                    SELECT {_RELATION_COLUMNS} FROM {_RELATION_TABLES}
                     WHERE r.source_id IN ({_placeholders(len(ids))}){relation_where}
                     ORDER BY r.id
                     """,
@@ -281,6 +362,107 @@ class SqliteFactStore:
             )
             for entity in entities
         ]
+
+    def fact(self, project: ProjectName, fact_id: int) -> Fact | None:
+        if not self._path(project).exists():
+            return None
+        with connect(self._path(project)) as connection:
+            row = connection.execute(
+                f"SELECT {_FACT_COLUMNS} FROM {_FACT_TABLES} WHERE f.id = ?", (fact_id,)
+            ).fetchone()
+        return None if row is None else _fact(row)
+
+    def relation(self, project: ProjectName, relation_id: int) -> Relation | None:
+        if not self._path(project).exists():
+            return None
+        with connect(self._path(project)) as connection:
+            row = connection.execute(
+                f"SELECT {_RELATION_COLUMNS} FROM {_RELATION_TABLES} WHERE r.id = ?",
+                (relation_id,),
+            ).fetchone()
+        return None if row is None else _relation(row)
+
+    def entity(self, project: ProjectName, entity_id: int) -> EntityFacts | None:
+        if not self._path(project).exists():
+            return None
+        with connect(self._path(project)) as connection:
+            row = connection.execute(
+                "SELECT id, type, label, run_id, status FROM entity WHERE id = ?", (entity_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            facts = connection.execute(
+                f"SELECT {_FACT_COLUMNS} FROM {_FACT_TABLES} WHERE f.entity_id = ? ORDER BY f.id",
+                (entity_id,),
+            ).fetchall()
+            relations = connection.execute(
+                f"""
+                SELECT {_RELATION_COLUMNS} FROM {_RELATION_TABLES}
+                WHERE r.source_id = ? ORDER BY r.id
+                """,
+                (entity_id,),
+            ).fetchall()
+        return EntityFacts(
+            _entity(row), tuple(_fact(f) for f in facts), tuple(_relation(r) for r in relations)
+        )
+
+    def relations_of(self, project: ProjectName, entity_id: int) -> list[Relation]:
+        if not self._path(project).exists():
+            return []
+        with connect(self._path(project)) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT {_RELATION_COLUMNS} FROM {_RELATION_TABLES}
+                WHERE r.source_id = :entity OR r.target_id = :entity ORDER BY r.id
+                """,
+                {"entity": entity_id},
+            ).fetchall()
+        return [_relation(row) for row in rows]
+
+    def apply_review(self, project: ProjectName, review: Review) -> None:
+        reviewed_at = review.reviewed_at.isoformat()
+
+        def rows(changes: tuple[StatusChange, ...]) -> list[tuple[object, ...]]:
+            return [(c.status.value, reviewed_at, review.note, c.id) for c in changes]
+
+        with write_transaction(self._path(project)) as connection:
+            connection.executemany(
+                "UPDATE fact SET status = ?, reviewed_at = ?, review_note = ? WHERE id = ?",
+                rows(review.facts),
+            )
+            connection.executemany(
+                "UPDATE relation SET status = ?, reviewed_at = ?, review_note = ? WHERE id = ?",
+                rows(review.relations),
+            )
+            connection.executemany(
+                "UPDATE entity SET status = ? WHERE id = ?",
+                [(c.status.value, c.id) for c in review.entities],
+            )
+
+    def status_counts(self, project: ProjectName) -> list[StatusCount]:
+        if not self._path(project).exists():
+            return []
+        with connect(self._path(project)) as connection:
+            rows = connection.execute(
+                "SELECT type, status, COUNT(*) FROM entity GROUP BY type, status ORDER BY type"
+            ).fetchall()
+        return [StatusCount(row[0], FactStatus(row[1]), row[2]) for row in rows]
+
+    def runs(self, project: ProjectName) -> list[Run]:
+        if not self._path(project).exists():
+            return []
+        with connect(self._path(project)) as connection:
+            rows = connection.execute(
+                "SELECT id, created_at, client_name, client_version, note FROM run ORDER BY id"
+            ).fetchall()
+        return [
+            Run(row[0], RunInfo(datetime.fromisoformat(row[1]), row[2], row[3], row[4]))
+            for row in rows
+        ]
+
+
+def _entity(row: tuple[Any, ...]) -> Entity:
+    return Entity(row[0], row[1], row[2], row[3], FactStatus(row[4]))
 
 
 def _inserted_id(cursor: sqlite3.Cursor) -> int:

@@ -188,6 +188,15 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "CREATE INDEX relation_target ON relation (target_id)",
         "CREATE INDEX relation_fragment ON relation (fragment_id)",
     ),
+    (
+        # Human review (spec: facts.md, Review): when a person last changed the status,
+        # and the note written with it.
+        "ALTER TABLE fact ADD COLUMN reviewed_at TEXT",
+        "ALTER TABLE fact ADD COLUMN review_note TEXT",
+        "ALTER TABLE relation ADD COLUMN reviewed_at TEXT",
+        "ALTER TABLE relation ADD COLUMN review_note TEXT",
+        "CREATE INDEX fact_run ON fact (run_id)",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -431,6 +440,22 @@ class SqliteDocumentStore:
             FragmentLocation(row[0], tuple(json.loads(row[1])), tuple(json.loads(row[2])))
             for row in rows
         ]
+
+    def fragment_offset(
+        self, project: ProjectName, document_id: int, fragment_id: int
+    ) -> int | None:
+        if not self._path(project).exists():
+            return None
+        with self._connect(project) as connection:
+            row = connection.execute(
+                """
+                SELECT (SELECT COUNT(*) FROM fragment o
+                        WHERE o.document_id = f.document_id AND o.position < f.position)
+                FROM fragment f WHERE f.id = ? AND f.document_id = ?
+                """,
+                (fragment_id, document_id),
+            ).fetchone()
+        return None if row is None else int(row[0])
 
     def search(self, project: ProjectName, query: FragmentQuery) -> SearchPage:
         if not self._path(project).exists():

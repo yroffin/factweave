@@ -175,8 +175,12 @@ Response:
     each with `attribute`, `agreement` (`single`, `confirmed`, `conflict`, `many`, or
     `null` when every fact is rejected) and `values`: each distinct value with
     `value`, `unit` and `facts`: each with `fact_id`, `fragment_id`, `document` (file
-    name of the fragment's document), `raw_text`, `status`, `run_id`;
+    name of the fragment's document), `raw_text`, `status`, `run_id`, `reviewed_at`,
+    `review_note`;
   - `relations` (those it is the source of): each with `relation_id`, `type`,
-    `target_id`, `fragment_id`, `status`, `run_id`;
+    `target_id`, `fragment_id`, `status`, `run_id`, `reviewed_at`, `review_note`;
 - `total`: number of matching entities;
 - `next_offset`: the `offset` of the next page; `null` after the last entity.
+
+`status` is changed only by a person in the UI; `review_note` lets the client see why
+facts or relations were rejected in earlier runs.

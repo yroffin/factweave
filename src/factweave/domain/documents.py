@@ -344,6 +344,13 @@ class DocumentStore(Protocol):
         """Return where every fragment of the document sits, in document order."""
         ...
 
+    def fragment_offset(
+        self, project: ProjectName, document_id: int, fragment_id: int
+    ) -> int | None:
+        """How many fragments of the document come before this one; None when the
+        fragment is not in the document."""
+        ...
+
     def search(self, project: ProjectName, query: FragmentQuery) -> SearchPage:
         """Return the fragments matching the query, best first (bm25, headings weighted
         2, text 1; ties in document order), from `query.offset`."""

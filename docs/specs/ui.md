@@ -1,7 +1,7 @@
 # Spec: UI
 
 The web user interface of `core`, built with NiceGUI. It is where a person manages
-projects and their documents.
+projects, their documents, and reviews extracted facts.
 
 ## Hosting
 - NiceGUI runs inside the FastAPI app of `core`, attached with `ui.run_with(app)`.
@@ -15,8 +15,8 @@ projects and their documents.
 ## Layout
 Every page shares:
 - a header with the application name `factweave`, linking to the home page;
-- a content area, routed in the browser (`/`, `/projects/<name>` and
-  `/projects/<name>/documents/<id>`).
+- a content area, routed in the browser (`/`, `/projects/<name>`,
+  `/projects/<name>/documents/<id>` and `/projects/<name>/facts`).
 
 ## Home page (`/`)
 
@@ -39,8 +39,8 @@ Every page shares:
   `Project <name> already exists`.
 
 ## Project page (`/projects/<name>`)
-- A link `← Projects` back to the home page, then the project name as title, with a
-  `Delete project` button.
+- A link `← Projects` back to the home page, then the project name as title, a `Facts`
+  link to `/projects/<name>/facts`, and a `Delete project` button.
 - An unknown project shows `Project <name> not found`.
 
 ### Delete project
@@ -93,6 +93,9 @@ Every page shares:
 
 ## Document page (`/projects/<name>/documents/<id>`)
 - A link `← <project>` back to the project page.
+- An optional `fragment=<id>` query parameter opens the page of fragments starting at
+  that fragment when it belongs to the document, with its card highlighted; `Previous`
+  then steps back by 20 fragments.
 - An unknown project shows `Project <name> not found`; an unknown or invalid
   document id shows `Document <id> not found`.
 - Header: the file name as title, then `<n> fragments`, followed by `· <n> pages`
@@ -141,6 +144,54 @@ Every page shares:
   `not found in docling JSON` and no editor. Without converted document, the panel
   shows `No docling JSON: re-import the document`.
 - Reading the converted document never runs on the NiceGUI event loop.
+
+## Facts page (`/projects/<name>/facts`)
+Human validation of the facts proposed over MCP (ADR 0001).
+- A link `← <project>` back to the project page, then `Facts of <project>` as title.
+- An unknown project shows `Project <name> not found`.
+- A banner `An MCP run wrote new facts since the page was opened.` with a `Refresh`
+  button appears when a newer run is written after the page opens (polled every 5 s).
+
+### Types and filters
+- Left column: `All types`, then each entity type present in the project in review
+  order (`issue` first, then profile order, then unknown types), with counts
+  `proposed / validated / rejected`. Clicking an entry filters by that type.
+- Combined filters: `Status` (`All statuses`, `proposed`, `validated`, `rejected`),
+  `Run` (`All runs`, or a run with its id, timestamp and client name), `Document`
+  (`All documents`, or an `imported` document), `Conflicts only`, and `Search labels
+  and values` (debounced text search ignoring case and accents).
+- 20 entities per page in review order (see facts.md, Listing), with `Previous`,
+  `<first>–<last> of <total>` and `Next`. Shows `No fact yet.` when the project has
+  no run, or `No entity matches the filters.` when nothing matches.
+
+### Entity cards and actions
+- Each entity card shows its label, type badge, status badge, `run <id>`, and (when not
+  `rejected`) `Validate all` and `Reject entity`.
+- Each attribute lists its name, agreement badge (`single`, `confirmed`, `conflict`,
+  `many`), distinct values with unit (and `Choose this value` when in `conflict`), and
+  each fact row: status badge, source button `<file_name> #<fragment_id>`, raw text,
+  `run <id>`, review note if any, and `Validate` / `Reject` (when `proposed`) or
+  `Undo` (when reviewed).
+- Each relation the entity is the source of shows `<type> → <target_label>`, status
+  badge, `#<fragment_id> · run <id>`, review note if any, and `Validate` / `Reject` or
+  `Undo`.
+- Rejecting a fact, relation or entity via button opens a dialog with `Note (optional)`,
+  `Cancel` and `Reject`.
+- Actions run off the NiceGUI event loop.
+
+### Source panel
+- Clicking a fact's source button selects the fact and opens a side panel showing the
+  document name, `Close`, `#<fragment_id>`, `p. <pages>`, headings, the fragment text
+  with the raw text highlighted (exact match first, else ignoring case and runs of
+  whitespace; `Raw text not found in the fragment` when missing), and `Open in the
+  document` linking to `/projects/<name>/documents/<id>?fragment=<fragment_id>`.
+
+### Keyboard
+Outside `input`, `select` and `textarea` fields:
+- `j` / `k`: move selection to the next / previous fact (crossing pages when needed);
+- `v`: validate the selected `proposed` fact;
+- `r`: reject the selected `proposed` fact without opening the note dialog.
+- Pressing `v` or `r` on a fact already reviewed notifies to undo it first.
 
 ## Configuration
 - `PROJECTS_DIR` (default `./projects`), `MAX_UPLOAD_MB` (default `100`) and

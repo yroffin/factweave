@@ -63,7 +63,7 @@ def test_first_write_creates_the_schema_at_the_current_version(
 ) -> None:
     store.add(DEMO, DocumentFileName("a.pdf"), NOW)
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 7
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"document", "fragment", "docling_document"} <= tables
 
@@ -496,7 +496,7 @@ def test_a_version_4_database_is_upgraded_and_its_fragments_are_searchable(
     assert (hit.position, hit.headings, hit.pages) == (0, ("Règlement",), (2,))
     assert hit.snippet == "Le [délai] de remise"
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 7
 
 
 def test_searching_never_creates_the_database(store: SqliteDocumentStore, tmp_path: Path) -> None:

@@ -17,17 +17,34 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
+from factweave.application.facts import ListFacts, ProposeFacts, ReadFactsOverview
 from factweave.application.locks import ProjectLocks
 from factweave.application.progress import ImportProgressBoard
 from factweave.application.projects import CreateProject, DeleteProject, ListProjects
-from factweave.application.reading import OutlineDocument, ReadFragments
+from factweave.application.reading import (
+    GetFragments,
+    LocateFragment,
+    OutlineDocument,
+    ReadFragments,
+)
+from factweave.application.review import (
+    ResolveConflict,
+    ReviewEntity,
+    ReviewFact,
+    ReviewRelation,
+)
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
+from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.infrastructure.web.app import Shell
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
+from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
+from factweave.infrastructure.yaml_profiles import YamlProfileRepository
+
+PROFILES = Path(__file__).resolve().parents[2] / "profiles"
 
 
 @dataclass
@@ -37,6 +54,9 @@ class UiWorld:
     converter: FakeConverter
     store: SqliteDocumentStore
     clock: ManualClock
+    facts: SqliteFactStore
+    propose: ProposeFacts
+    """Writes facts like facts_propose over MCP."""
 
 
 @pytest.fixture
@@ -78,8 +98,32 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 read_fragments=ReadFragments(store),
                 read_docling_json=ReadDoclingJson(store),
                 read_docling_items=ReadDoclingItems(store),
+                locate_fragment=LocateFragment(store),
             )
         )
-        return UiWorld(tmp_path, Shell(home, project_page, document_page), converter, store, clock)
+        facts = SqliteFactStore(tmp_path)
+        profiles = YamlProfileRepository(PROFILES)
+        facts_page = FactsPage(
+            FactsPageUseCases(
+                open_project=OpenProject(projects),
+                list_facts=ListFacts(facts, profiles),
+                read_overview=ReadFactsOverview(facts, profiles),
+                review_fact=ReviewFact(facts, clock, locks),
+                resolve_conflict=ResolveConflict(facts, profiles, clock, locks),
+                review_entity=ReviewEntity(facts, clock, locks),
+                review_relation=ReviewRelation(facts, clock, locks),
+                get_fragments=GetFragments(store),
+                list_documents=ListDocuments(store),
+            )
+        )
+        return UiWorld(
+            tmp_path,
+            Shell(home, project_page, document_page, facts_page),
+            converter,
+            store,
+            clock,
+            facts,
+            ProposeFacts(profiles, facts, clock, locks),
+        )
 
     return make

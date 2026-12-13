@@ -17,6 +17,7 @@ from factweave.application.documents import GetDocument, OpenProject
 from factweave.application.reading import (
     DEFAULT_FRAGMENTS_PER_READ,
     FragmentView,
+    LocateFragment,
     OutlineDocument,
     ReadFragments,
 )
@@ -74,6 +75,7 @@ class DocumentPageUseCases:
     read_fragments: ReadFragments
     read_docling_json: ReadDoclingJson
     read_docling_items: ReadDoclingItems
+    locate_fragment: LocateFragment
 
 
 def _json_viewer(text: str) -> ui.json_editor:
@@ -100,7 +102,8 @@ class DocumentPage:
     def __init__(self, use_cases: DocumentPageUseCases) -> None:
         self._use_cases = use_cases
 
-    def render(self, name: str, document_id: str) -> None:
+    def render(self, name: str, document_id: str, fragment: str = "") -> None:
+        """`fragment` (query parameter): id of a fragment to show first, highlighted."""
         with ui.column().classes("w-full max-w-6xl mx-auto"):
             ui.link(f"← {name}", f"/projects/{name}").mark("back")
             try:
@@ -122,7 +125,8 @@ class DocumentPage:
                 if document.error:
                     ui.label(document.error).classes("text-negative").mark("document-error")
                 return
-            self._body(project, document)
+            target = int(fragment) if fragment.isdigit() else None
+            self._body(project, document, target)
 
     def _header(self, project: ProjectName, document: Document) -> None:
         ui.label(str(document.file_name)).classes("text-2xl").mark("file-name")
@@ -176,8 +180,13 @@ class DocumentPage:
         with content:
             _json_viewer(text).classes("w-full h-full").mark("document-json")
 
-    def _body(self, project: ProjectName, document: Document) -> None:
+    def _body(self, project: ProjectName, document: Document, target: int | None) -> None:
         view = _View()
+        start = (
+            None
+            if target is None
+            else self._use_cases.locate_fragment.execute(project, document.id, target)
+        )
         with ui.row().classes("w-full no-wrap items-start gap-6"):
             outline_column = ui.column().classes("w-1/3 gap-0").mark("outline")
             with ui.column().classes("w-2/3"):
@@ -211,7 +220,13 @@ class DocumentPage:
             fragment_column.clear()
             with fragment_column:
                 for fragment in page.fragments:
-                    self._fragment(project, document, fragment, rendered=view.rendered)
+                    self._fragment(
+                        project,
+                        document,
+                        fragment,
+                        rendered=view.rendered,
+                        target=fragment.id == target,
+                    )
 
         def go_next() -> None:
             if view.next_offset is not None:
@@ -220,7 +235,10 @@ class DocumentPage:
                 show()
 
         def go_previous() -> None:
-            view.offset = view.previous_offsets.pop() if view.previous_offsets else 0
+            if view.previous_offsets:
+                view.offset = view.previous_offsets.pop()
+            else:  # opened at a fragment
+                view.offset = max(0, view.offset - DEFAULT_FRAGMENTS_PER_READ)
             show()
 
         def from_start() -> None:
@@ -259,7 +277,11 @@ class DocumentPage:
                 heading = entry.headings[-1]
                 button = entry_button(f"{heading} ({entry.fragment_count})", len(entry.headings))
                 button.mark("outline-entry").on_click(partial(select, heading, button))
-        from_start()
+        if start is None:
+            from_start()
+        else:
+            view.offset = start
+            show()
 
     def _fragment(
         self,
@@ -268,8 +290,14 @@ class DocumentPage:
         fragment: FragmentView,
         *,
         rendered: bool,
+        target: bool = False,
     ) -> None:
-        with ui.card().classes("w-full").mark("fragment"):
+        card = (
+            ui.card().classes("w-full").mark("fragment fragment-target" if target else "fragment")
+        )
+        if target:
+            card.classes("ring-2 ring-primary")
+        with card:
             with ui.row().classes("items-baseline gap-3 text-sm text-grey-8"):
                 ui.label(f"#{fragment.id}").classes("font-mono").mark("fragment-id")
                 if fragment.headings:

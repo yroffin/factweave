@@ -18,7 +18,10 @@ from factweave.domain.facts import (
     ProposedEntity,
     ProposedFactLine,
     ProposedRelation,
+    Review,
     RunInfo,
+    StatusChange,
+    StatusCount,
 )
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.sqlite_documents import MIGRATIONS, SqliteDocumentStore
@@ -203,8 +206,118 @@ def test_a_version_5_database_gets_the_fact_tables_and_keeps_its_documents(
     before = documents.list(DEMO)
     assert [(d.id, d.fragment_count) for d in before] == [(1, 1)]
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
         rows = db.execute("SELECT id, document_id, text FROM fragment").fetchall()
     assert {"project_profile", "run", "entity", "fact", "relation"} <= tables
     assert rows == [(7, 1, "Le délai")]
+
+
+def test_a_review_stores_statuses_dates_and_notes(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    result = facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    cons, deadline = result.entity_ids["cons"], result.entity_ids["deadline"]
+    stored = facts.entity(DEMO, cons)
+    assert stored is not None
+    buyer, amount = stored.facts
+    [relation] = stored.relations
+    assert (relation.target_label, buyer.document_name) == ("Submission deadline", "rc.pdf")
+    later = datetime(2026, 12, 14, tzinfo=UTC)
+    facts.apply_review(
+        DEMO,
+        Review(
+            later,
+            "wrong",
+            facts=(StatusChange(buyer.id, FactStatus.REJECTED),),
+            relations=(StatusChange(relation.id, FactStatus.REJECTED),),
+            entities=(StatusChange(deadline, FactStatus.REJECTED),),
+        ),
+    )
+    rejected = facts.fact(DEMO, buyer.id)
+    assert rejected is not None
+    assert (rejected.status, rejected.reviewed_at, rejected.review_note) == (
+        FactStatus.REJECTED,
+        later,
+        "wrong",
+    )
+    untouched = facts.fact(DEMO, amount.id)
+    assert untouched is not None
+    assert (untouched.status, untouched.reviewed_at) == (FactStatus.PROPOSED, None)
+    reviewed = facts.relation(DEMO, relation.id)
+    assert reviewed is not None
+    assert (reviewed.status, reviewed.review_note) == (FactStatus.REJECTED, "wrong")
+    assert [r.id for r in facts.relations_of(DEMO, deadline)] == [relation.id]
+    assert facts.status_counts(DEMO) == [
+        StatusCount("consultation", FactStatus.PROPOSED, 1),
+        StatusCount("milestone", FactStatus.REJECTED, 1),
+    ]
+    assert facts.fact(DEMO, 999) is None
+    assert facts.relation(DEMO, 999) is None
+    assert facts.entity(DEMO, 999) is None
+
+
+def test_a_validated_entity_with_a_new_fact_is_proposed_again(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    cons = facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second)).entity_ids["cons"]
+    facts.apply_review(DEMO, Review(NOW, entities=(StatusChange(cons, FactStatus.VALIDATED),)))
+    more = Proposal(facts=(ProposedFactLine(EntityRef(entity_id=cons), "title", "MOE", second),))
+    facts.write(DEMO, TENDER, RunInfo(NOW), more)
+    entity = facts.entity(DEMO, cons)
+    assert entity is not None
+    assert entity.entity.status is FactStatus.PROPOSED
+
+
+def test_filters_by_run_document_and_text(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    [other, _] = imported(documents, "cctp.pdf")
+    result = facts.write(DEMO, TENDER, RunInfo(NOW, note="one"), vigy(first, second))
+    cons, deadline = result.entity_ids["cons"], result.entity_ids["deadline"]
+    later = facts.write(
+        DEMO,
+        TENDER,
+        RunInfo(NOW, "claude", "2", "two"),
+        Proposal(facts=(ProposedFactLine(EntityRef(entity_id=cons), "title", "Délai", other),)),
+    )
+
+    def ids(**filters: object) -> list[int]:
+        fact_filter = FactFilter(**filters)  # type: ignore[arg-type]
+        found = facts.entities(DEMO, fact_filter, 0, 50)
+        assert facts.count_entities(DEMO, fact_filter) == len(found)
+        return [item.entity.id for item in found]
+
+    assert ids(run_id=later.run_id) == [cons]
+    [only] = facts.entities(DEMO, FactFilter(run_id=later.run_id), 0, 50)
+    assert [f.attribute for f in only.facts] == ["title"]
+    assert ids(document_id=2) == [cons]
+    assert ids(document_id=1) == [cons, deadline]
+    assert ids(text="DELAI") == [cons]  # case and accents ignored, on values
+    assert ids(text="submission") == [deadline]  # on labels
+    assert ids(text="vigy", run_id=result.run_id) == [cons]
+    assert ids(text="nothing") == []
+    assert [(r.id, r.info.note) for r in facts.runs(DEMO)] == [
+        (result.run_id, "one"),
+        (later.run_id, "two"),
+    ]
+
+
+def test_a_version_6_database_gets_the_review_columns(tmp_path: Path) -> None:
+    path = tmp_path / "demo" / "db.sqlite"
+    path.parent.mkdir()
+    with sqlite3.connect(path) as db:
+        for statements in MIGRATIONS[:6]:
+            for statement in statements:
+                db.execute(statement)
+        db.execute("PRAGMA user_version = 6")
+    facts = SqliteFactStore(tmp_path)
+    assert facts.runs(DEMO) == []
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        for table in ("fact", "relation"):
+            columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+            assert {"reviewed_at", "review_note"} <= columns

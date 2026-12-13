@@ -14,10 +14,14 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from nicegui.testing.general import nicegui_reset_globals
 
+from factweave.application.locks import ProjectLocks
 from factweave.application.reading import MAX_TEXT_PER_READ
+from factweave.application.review import ReviewFact
 from factweave.domain.documents import DocumentFileName, Fragment
 from factweave.domain.projects import ProjectName
+from factweave.domain.review import ReviewDecision
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
+from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.main import build_app
 
 pytestmark = pytest.mark.anyio
@@ -739,6 +743,8 @@ async def test_facts_list_filters_and_paginates(world: McpWorld) -> None:
                         "raw_text": "Référence : 2025-MOE-01",
                         "status": "proposed",
                         "run_id": result["run_id"],
+                        "reviewed_at": None,
+                        "review_note": None,
                     }
                 ],
             }
@@ -766,3 +772,55 @@ async def test_facts_list_filters_and_paginates(world: McpWorld) -> None:
     assert "limit: must be between 1 and 50, got 0" in (
         await world.error("facts_list", project="demo", limit=0)
     )
+
+
+STATUS_WORDS = ("validate", "reject", "review", "status", "undo", "resolve", "approve")
+
+
+async def test_no_tool_changes_a_status(world: McpWorld) -> None:
+    async with Client(streamable_http_client(f"{BASE_URL}/mcp/", http_client=world.http)) as c:
+        tools = (await c.list_tools()).tools
+    assert not [t.name for t in tools if any(word in t.name for word in STATUS_WORDS)]
+    propose = next(t for t in tools if t.name == "facts_propose")
+    fact_schema = propose.input_schema["$defs"]["FactIn"]["properties"]
+    assert "status" not in fact_schema
+    assert "status" not in propose.input_schema["properties"]
+
+
+async def test_facts_propose_writes_proposed_whatever_status_is_sent(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    proposal = vigy(ids)
+    proposal["entities"][0]["status"] = "validated"
+    for line in proposal["facts"]:
+        line["status"] = "validated"
+    proposal["relations"][0]["status"] = "rejected"
+    await world.call("facts_propose", project="demo", profile="tender", **proposal)
+    for name in ("entity", "fact", "relation"):
+        assert table(world, f"SELECT DISTINCT status FROM {name}") == [("proposed",)]
+
+
+async def test_facts_list_shows_review_notes(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    result = await world.call("facts_propose", project="demo", profile="tender", **vigy(ids))
+    cons = result["entity_ids"]["cons"]
+    store = SqliteFactStore(world.root)
+    entity = store.entity(DEMO, cons)
+    assert entity is not None
+    buyer = entity.facts[0].id
+    ReviewFact(store, FixedReviewClock(), ProjectLocks()).execute(
+        DEMO, buyer, ReviewDecision.REJECT, "the buyer is the municipality"
+    )
+    page = await world.call("facts_list", project="demo", status="rejected")
+    [listed] = page["entities"]
+    [fact] = listed["attributes"][0]["values"][0]["facts"]
+    assert (fact["fact_id"], fact["status"], fact["review_note"]) == (
+        buyer,
+        "rejected",
+        "the buyer is the municipality",
+    )
+    assert fact["reviewed_at"].startswith("2026-12-12T09:00:00")
+
+
+class FixedReviewClock:
+    def now(self) -> datetime:
+        return NOW

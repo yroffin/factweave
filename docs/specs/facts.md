@@ -88,6 +88,7 @@ they come in the order of the checks.
 - It returns the run id and, for each key, the id of its new entity.
 - Values are stored as JSON. Strings of `string`, `text`, `url` and `email` attributes
   are trimmed, and so are entity labels.
+- Adding a fact to an existing `validated` entity sets that entity back to `proposed`.
 - A proposal and a document deletion or re-import of the same project never
   interleave (the project lock, documents.md, Concurrent changes).
 
@@ -122,12 +123,50 @@ Filters:
 - `attribute` keeps only the facts of that attribute.
 - `status` keeps only the facts and relations with that status. An unknown status
   fails with `status: must be one of proposed, validated, rejected, got '<status>'`.
-- When `attribute` or `status` is given, an entity with no matching fact is left out.
+- `run_id` keeps only the facts and relations from that run.
+- `document_id` keeps only the facts and relations citing a fragment of that document.
+- `text` keeps the entities whose label or at least one fact value contains it,
+  ignoring case and accents.
+- `conflict_only` keeps only attributes in `conflict` (and leaves out relations).
+- When `attribute`, `status`, `run_id`, `document_id` or `conflict_only` is given, an
+  entity with no matching fact is left out.
 - The grouping and the agreement apply to the facts kept by the filters.
+
+Ordering:
+- Over MCP, entities come in id order.
+- On the Facts page (review order), `issue` entities come first from highest to lowest
+  severity (read from the end of the `severity` attribute's vocabulary in the bound
+  profile, then missing or unknown severity), then the other entity types in profile
+  order, then unknown types by name, and by id within each.
 
 A list is paginated over entities with `offset` and `limit` (1 to 50, default 20). It
 gives the number of matching entities and the offset of the next page (none after the
 last entity). Listing never creates the project database.
+
+## Review
+Human review happens only on the Facts page; no MCP tool changes a status (ADR 0001).
+Nothing is ever deleted by review.
+
+- **Status transitions** (fact or relation): `proposed -> validated | rejected`, and
+  `validated | rejected -> proposed` (undo). Validating or rejecting an already
+  reviewed item fails (`undo it first`); undoing a `proposed` item fails (`nothing to undo`).
+- **Date and note**: each review stamps `reviewed_at` and stores an optional trimmed
+  `review_note` (cleared on undo) on the changed facts and relations.
+- **Resolve conflict**: given one non-rejected fact of an attribute in `conflict`, every
+  non-rejected fact of that attribute with the same value is validated and every
+  non-rejected fact with another value is rejected, in one step. Already-rejected facts
+  stay rejected.
+- **Entity review**:
+  - `validate`: validates every `proposed` fact of the entity (refused if the entity is
+    `rejected`: undo one of its facts first).
+  - `reject`: rejects the entity as a whole along with all its non-rejected facts and
+    all its non-rejected relations (both as source and as target), storing the optional
+    note on them.
+- **Entity status**: computed from its facts unless rejected as a whole — `validated`
+  once at least one fact is `validated` and none is `proposed`, `proposed` otherwise
+  (including when a fact of a `rejected` entity is undone back to `proposed`).
+- Review holds the project lock so a concurrent proposal cannot leave an entity status
+  stale.
 
 ## Cited fragments
 A fragment cited by a fact or a relation cannot be deleted. A document with cited
@@ -142,8 +181,11 @@ fragments can be neither deleted nor re-imported (see documents.md).
   | `project_profile` | `name`, `version` (one row at most)                             |
   | `run`             | `id`, `created_at`, `client_name`, `client_version`, `note`     |
   | `entity`          | `id`, `type`, `label`, `run_id`, `status`                       |
-  | `fact`            | `id`, `entity_id`, `attribute`, `value`, `unit`, `raw_text`, `fragment_id`, `run_id`, `status`, `created_at` |
-  | `relation`        | `id`, `type`, `source_id`, `target_id`, `fragment_id`, `run_id`, `status` |
+  | `fact`            | `id`, `entity_id`, `attribute`, `value`, `unit`, `raw_text`, `fragment_id`, `run_id`, `status`, `created_at`, `reviewed_at`, `review_note` |
+  | `relation`        | `id`, `type`, `source_id`, `target_id`, `fragment_id`, `run_id`, `status`, `reviewed_at`, `review_note` |
+
+- Schema version 7 adds `reviewed_at` (`TEXT`) and `review_note` (`TEXT`) on `fact` and
+  `relation` and an index on `fact(run_id)`.
 
 - Ids are given in increasing order and never given again.
 - `fact.fragment_id` and `relation.fragment_id` are foreign keys to `fragment`.

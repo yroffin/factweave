@@ -36,6 +36,7 @@ from factweave.domain.facts import (
     EntityRef,
     Fact,
     FactFilter,
+    FactSource,
     FactStatus,
     ProfileBinding,
     Proposal,
@@ -393,7 +394,7 @@ def sample_profile(name: str = "tender", description: str = "Public tenders.") -
                 (
                     AttributeSpec("buyer", k.STRING, required=True),
                     AttributeSpec("title", k.TEXT, required=True),
-                    AttributeSpec("cpv_codes", k.LIST_OF_STRINGS),
+                    AttributeSpec("cpv_codes", k.LIST_OF_STRINGS, many=True),
                     AttributeSpec("procedure", k.ENUM, vocab="procedure"),
                     AttributeSpec("estimated_amount", k.MONEY),
                     AttributeSpec("is_split_into_lots", k.BOOL),
@@ -445,10 +446,14 @@ class InMemoryProfileRepository:
 
 
 class InMemoryFactStore:
-    """Facts of each project in memory; `fragments` are the fragment ids that exist."""
+    """Facts of each project in memory; `fragments` are the fragment ids that exist,
+    `documents` the file name of the document of some of them (`doc.pdf` otherwise)."""
 
-    def __init__(self, fragments: set[int] | None = None) -> None:
+    def __init__(
+        self, fragments: set[int] | None = None, documents: dict[int, str] | None = None
+    ) -> None:
         self.fragments = fragments or set()
+        self.documents = documents or {}
         self.bindings: dict[ProjectName, ProfileBinding] = {}
         self.runs: list[tuple[ProjectName, RunInfo]] = []
         self.stored: dict[ProjectName, list[EntityFacts]] = {}
@@ -471,10 +476,25 @@ class InMemoryFactStore:
     def existing_fragments(self, project: ProjectName, fragment_ids: AbstractSet[int]) -> set[int]:
         return set(fragment_ids) & self.fragments
 
+    def fact_sources(self, project: ProjectName, entity_ids: AbstractSet[int]) -> set[FactSource]:
+        return {
+            FactSource(f.entity_id, f.attribute, f.fragment_id)
+            for item in self.stored.get(project, [])
+            for f in item.facts
+            if f.entity_id in entity_ids and f.status is not FactStatus.REJECTED
+        }
+
+    def set_fact_status(self, project: ProjectName, fact_id: int, status: FactStatus) -> None:
+        """What the UI does when a human validates or rejects a fact."""
+        stored = self.stored[project]
+        for index, item in enumerate(stored):
+            facts = tuple(replace(f, status=status) if f.id == fact_id else f for f in item.facts)
+            stored[index] = replace(item, facts=facts)
+
     def write(
         self, project: ProjectName, binding: ProfileBinding, run: RunInfo, proposal: Proposal
     ) -> ProposalResult:
-        self.bindings.setdefault(project, binding)
+        self.bindings[project] = binding
         self.runs.append((project, run))
         run_id = len(self.runs)
         stored = self.stored.setdefault(project, [])
@@ -496,6 +516,7 @@ class InMemoryFactStore:
                     f.unit,
                     f.raw_text,
                     f.fragment_id,
+                    self.documents.get(f.fragment_id, "doc.pdf"),
                     run_id,
                     FactStatus.PROPOSED,
                     run.created_at,

@@ -11,6 +11,7 @@ from factweave.domain.documents import DocumentCitedError, DocumentFileName, Fra
 from factweave.domain.facts import (
     EntityRef,
     FactFilter,
+    FactSource,
     FactStatus,
     ProfileBinding,
     Proposal,
@@ -74,6 +75,7 @@ def test_reading_never_creates_the_database(facts: SqliteFactStore, tmp_path: Pa
     assert facts.bound_profile(DEMO) is None
     assert facts.entity_types(DEMO, {1}) == {}
     assert facts.existing_fragments(DEMO, {1}) == set()
+    assert facts.fact_sources(DEMO, {1}) == set()
     assert facts.count_entities(DEMO, FactFilter()) == 0
     assert facts.entities(DEMO, FactFilter(), 0, 20) == []
     assert not (tmp_path / "demo" / "db.sqlite").exists()
@@ -98,6 +100,7 @@ def test_write_stores_a_run_its_entities_facts_and_relations(
         ("estimated_amount", 47500.0, "HT", "47 500,00 € HT"),
     ]
     assert consultation.facts[0].created_at == NOW
+    assert {f.document_name for f in consultation.facts} == {"rc.pdf"}
     [relation] = consultation.relations
     assert (relation.type, relation.target_id, relation.fragment_id) == (
         "HAS_MILESTONE",
@@ -113,11 +116,31 @@ def test_write_stores_a_run_its_entities_facts_and_relations(
     assert statuses == {FactStatus.PROPOSED}
 
 
-def test_the_first_binding_stays(documents: SqliteDocumentStore, facts: SqliteFactStore) -> None:
+def test_a_write_binds_the_project_to_its_version(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
     first, second = imported(documents, "rc.pdf")
     facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
     facts.write(DEMO, ProfileBinding("tender", 3), RunInfo(NOW), vigy(first, second))
-    assert facts.bound_profile(DEMO) == TENDER
+    assert facts.bound_profile(DEMO) == ProfileBinding("tender", 3)
+
+
+def test_fact_sources_leave_rejected_facts_out(
+    documents: SqliteDocumentStore, facts: SqliteFactStore, tmp_path: Path
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    result = facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    cons, deadline = result.entity_ids["cons"], result.entity_ids["deadline"]
+    assert facts.fact_sources(DEMO, {cons}) == {
+        FactSource(cons, "buyer", first),
+        FactSource(cons, "estimated_amount", first),
+    }
+    with sqlite3.connect(tmp_path / "demo" / "db.sqlite") as db:  # what the UI will do
+        db.execute("UPDATE fact SET status = 'rejected' WHERE attribute = 'buyer'")
+    assert facts.fact_sources(DEMO, {cons, deadline}) == {
+        FactSource(cons, "estimated_amount", first),
+        FactSource(deadline, "kind", second),
+    }
 
 
 def test_entities_filter_and_paginate(

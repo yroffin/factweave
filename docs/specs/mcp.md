@@ -158,6 +158,7 @@ by key.
 Errors:
 - `Profile <name> not found`;
 - `Project <name> uses profile <profile>`;
+- `Project <name> uses profile <profile> v<bound>; core has v<loaded>`;
 - `proposal: must hold 1 to 500 lines (entities, facts and relations), got <n>`;
 - `Nothing written; fix these lines and call again:` followed by one line per error
   (`facts[12].value: ... (allowed: ...)`).
@@ -170,8 +171,11 @@ in facts.md, Listing (`limit` 1 to 50, default 20).
 
 Response:
 - `entities`: each with `id`, `type`, `label`, `status`, `run_id`, then:
-  - `facts`: each with `fact_id`, `attribute`, `value`, `unit`, `raw_text`,
-    `fragment_id`, `status`, `run_id`;
+  - `attributes`: its facts grouped by attribute (facts.md, Grouping by attribute),
+    each with `attribute`, `agreement` (`single`, `confirmed`, `conflict`, `many`, or
+    `null` when every fact is rejected) and `values`: each distinct value with
+    `value`, `unit` and `facts`: each with `fact_id`, `fragment_id`, `document` (file
+    name of the fragment's document), `raw_text`, `status`, `run_id`;
   - `relations` (those it is the source of): each with `relation_id`, `type`,
     `target_id`, `fragment_id`, `status`, `run_id`;
 - `total`: number of matching entities;

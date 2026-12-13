@@ -98,7 +98,7 @@ def build_app() -> FastAPI:
             list_profiles=ListProfiles(profiles),
             get_profile=GetProfile(profiles),
             propose_facts=ProposeFacts(profiles, facts, SystemClock(), locks),
-            list_facts=ListFacts(facts),
+            list_facts=ListFacts(facts, profiles),
         )
     )
     return create_app(

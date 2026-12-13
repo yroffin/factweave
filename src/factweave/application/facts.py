@@ -6,20 +6,23 @@ from factweave.application.locks import ProjectLocks
 from factweave.application.reading import InvalidArgumentError, check_page
 from factweave.domain.documents import Clock
 from factweave.domain.facts import (
+    EntityAttributes,
     EntityFactsPage,
     FactFilter,
     FactStatus,
     FactStore,
     ProfileBinding,
     ProfileMismatchError,
+    ProfileVersionError,
     Proposal,
     ProposalRejectedError,
     ProposalResult,
     RunInfo,
+    group_facts,
     normalise_proposal,
     validate_proposal,
 )
-from factweave.domain.profiles import ProfileRepository
+from factweave.domain.profiles import Profile, ProfileNotFoundError, ProfileRepository
 from factweave.domain.projects import ProjectName
 
 MAX_LINES_PER_PROPOSAL = 500
@@ -38,8 +41,12 @@ class ClientInfo:
 class ProposeFacts:
     """Validate a whole proposal and write it as one run, or write nothing.
 
+    A project bound to an older version of the same profile is bound to the newer one
+    by the write: a new version only adds to the previous one.
+
     Raises ProfileNotFoundError, InvalidArgumentError (empty or too many lines),
-    ProfileMismatchError or ProposalRejectedError (every error, line by line).
+    ProfileMismatchError, ProfileVersionError (project bound to a newer version) or
+    ProposalRejectedError (every error, line by line).
     """
 
     def __init__(
@@ -75,12 +82,16 @@ class ProposeFacts:
             binding = self._store.bound_profile(project)
             if binding is not None and binding.name != profile.name:
                 raise ProfileMismatchError(project, binding.name)
-            existing_entities = self._store.entity_types(project, proposal.existing_entity_ids())
+            if binding is not None and binding.version > profile.version:
+                raise ProfileVersionError(project, profile.name, binding.version, profile.version)
+            existing_ids = proposal.existing_entity_ids()
+            existing_entities = self._store.entity_types(project, existing_ids)
             errors = validate_proposal(
                 profile,
                 proposal,
                 existing_entities,
                 self._store.existing_fragments(project, proposal.fragment_ids()),
+                self._store.fact_sources(project, existing_ids),
             )
             if errors:
                 raise ProposalRejectedError(errors)
@@ -105,13 +116,27 @@ def parse_status(raw: str | None) -> FactStatus | None:
 
 
 class ListFacts:
-    """Entities of a project with their facts and relations, filtered and paginated.
+    """Entities of a project with their facts grouped by attribute (see group_facts) and
+    their relations, filtered and paginated.
+
+    The attributes marked `many` come from the profile the project is bound to; none
+    before the first write or when that profile is no longer loaded.
 
     Raises InvalidArgumentError.
     """
 
-    def __init__(self, store: FactStore) -> None:
+    def __init__(self, store: FactStore, profiles: ProfileRepository) -> None:
         self._store = store
+        self._profiles = profiles
+
+    def _bound_profile(self, project: ProjectName) -> Profile | None:
+        binding = self._store.bound_profile(project)
+        if binding is None:
+            return None
+        try:
+            return self._profiles.get(binding.name)
+        except ProfileNotFoundError:
+            return None
 
     def execute(
         self,
@@ -123,5 +148,17 @@ class ListFacts:
         check_page(offset, limit, MAX_ENTITIES_PER_LIST)
         total = self._store.count_entities(project, fact_filter)
         entities = self._store.entities(project, fact_filter, offset, limit)
+        profile = self._bound_profile(project) if entities else None
+
+        def many(entity_type: str) -> set[str]:
+            spec = None if profile is None else profile.entity_type(entity_type)
+            return set() if spec is None else {a.name for a in spec.attributes if a.many}
+
+        grouped = [
+            EntityAttributes(
+                item.entity, group_facts(item.facts, many(item.entity.type)), item.relations
+            )
+            for item in entities
+        ]
         next_offset = offset + len(entities)
-        return EntityFactsPage(entities, total, next_offset if next_offset < total else None)
+        return EntityFactsPage(grouped, total, next_offset if next_offset < total else None)

@@ -17,6 +17,14 @@ English; French domain terms appear only as vocabulary values (ADR 0001).
   (`entity_types.lot.attributes.number.type: unknown attribute type 'strin', ...`).
 - A profile is named by its `profile` key.
 
+## Versions
+`version` grows with each change of a profile. A new version only adds to the
+previous one (entity types, attributes, vocabulary values, relation types, sources of
+a relation, checks, method rules); nothing is removed or renamed. So a project bound
+to an older version of a profile accepts writes with the loaded one, and its first
+such write binds it to the loaded version. A project bound to a version higher than
+the loaded one refuses writes (facts.md, Profile of a project).
+
 ## File format
 | Key              | Content                                                          |
 |------------------|------------------------------------------------------------------|
@@ -31,7 +39,8 @@ English; French domain terms appear only as vocabulary values (ADR 0001).
 
 An attribute is `{type, required (default false), vocab, many (default false)}`.
 `many: true` means an entity may have several values for the attribute, one fact
-each; otherwise it has one value. `many` is `true` or `false`, nothing else (a string
+each, from any fragment; otherwise it has one value, which several fragments may each
+state (one fact per fragment, see facts.md, Checks). `many` is `true` or `false`, nothing else (a string
 such as `"yes"` is refused). Unknown keys are refused at every level.
 
 `method` holds the rules the client follows to turn the documents' wording into values
@@ -57,7 +66,7 @@ Rules checked at load:
 | `bool`            | `true` or `false`                                              |
 | `date`            | A string `YYYY-MM-DD` naming a real date                       |
 | `datetime`        | An ISO 8601 string with a UTC offset (`+01:00` or `Z`)         |
-| `money`           | A number, 0 or more, with a unit from the vocabulary `tax_basis` (HT, TTC) |
+| `money`           | A number, 0 or more, with a unit from the vocabulary `tax_basis` (in tender: HT, TTC, NET_OF_VAT, NOT_STATED) |
 | `percent`         | A number from 0 to 100                                         |
 | `duration`        | A number, 0 or more, with a unit from the vocabulary `duration_unit` |
 | `enum`            | A value of its vocabulary, case-sensitive                      |

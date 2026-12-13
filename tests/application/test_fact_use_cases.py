@@ -1,5 +1,7 @@
 """ProposeFacts and ListFacts with in-memory ports."""
 
+from dataclasses import replace
+
 import pytest
 from fakes import (
     FIXED_NOW,
@@ -17,11 +19,13 @@ from factweave.application.facts import (
 )
 from factweave.application.reading import InvalidArgumentError
 from factweave.domain.facts import (
+    Agreement,
     EntityRef,
     FactFilter,
     FactStatus,
     ProfileBinding,
     ProfileMismatchError,
+    ProfileVersionError,
     Proposal,
     ProposalRejectedError,
     ProposedEntity,
@@ -131,20 +135,78 @@ def test_500_lines_are_accepted_for_checking(store: InMemoryFactStore) -> None:
 
 def test_list_facts_filters_and_paginates(store: InMemoryFactStore) -> None:
     propose(store).execute(DEMO, "tender", VIGY)
-    list_facts = ListFacts(store)
+    list_facts = ListFacts(store, PROFILES)
     page = list_facts.execute(DEMO, FactFilter(), 0, 1)
     assert (len(page.entities), page.total, page.next_offset) == (1, 2, 1)
     assert list_facts.execute(DEMO, FactFilter(), 1, 1).next_offset is None
     [milestone] = list_facts.execute(DEMO, FactFilter(entity_type="milestone")).entities
     assert milestone.entity.label == "Submission deadline"
     [only] = list_facts.execute(DEMO, FactFilter(attribute="buyer")).entities
-    assert [f.attribute for f in only.facts] == ["buyer"]
+    assert [group.attribute for group in only.attributes] == ["buyer"]
     assert list_facts.execute(DEMO, FactFilter(status=FactStatus.VALIDATED)).total == 0
+
+
+def test_a_single_attribute_takes_one_fact_per_fragment_across_calls(
+    store: InMemoryFactStore,
+) -> None:
+    cons = propose(store).execute(DEMO, "tender", VIGY).entity_ids["cons"]
+    again = Proposal(facts=(line(cons, "buyer", "Mairie de Vigy", 1),))
+    with pytest.raises(ProposalRejectedError) as raised:
+        propose(store).execute(DEMO, "tender", again)
+    assert [str(e) for e in raised.value.errors] == [
+        f"facts[0].attribute: entity {cons} already has 'buyer' from fragment 1"
+    ]
+    assert len(store.runs) == 1
+    from_another = Proposal(facts=(line(cons, "buyer", "Mairie de Vigy", 2),))
+    assert propose(store).execute(DEMO, "tender", from_another).run_id == 2
+
+
+def test_a_rejected_fact_frees_its_fragment(store: InMemoryFactStore) -> None:
+    cons = propose(store).execute(DEMO, "tender", VIGY).entity_ids["cons"]
+    [buyer] = [f for f in store.stored[DEMO][0].facts if f.attribute == "buyer"]
+    again = Proposal(facts=(line(cons, "buyer", "Mairie de Vigy", 1),))
+    with pytest.raises(ProposalRejectedError):
+        propose(store).execute(DEMO, "tender", again)
+    store.set_fact_status(DEMO, buyer.id, FactStatus.REJECTED)  # what the UI will do
+    assert propose(store).execute(DEMO, "tender", again).run_id == 2
+
+
+def test_a_project_bound_to_an_older_version_is_bound_to_the_newer(
+    store: InMemoryFactStore,
+) -> None:
+    propose(store).execute(DEMO, "tender", VIGY)
+    assert store.bindings[DEMO] == ProfileBinding("tender", 1)
+    newer = InMemoryProfileRepository(replace(sample_profile(), version=3))
+    ProposeFacts(newer, store, FixedClock()).execute(DEMO, "tender", VIGY)
+    assert store.bindings[DEMO] == ProfileBinding("tender", 3)
+    with pytest.raises(
+        ProfileVersionError, match="Project demo uses profile tender v3; core has v1"
+    ):
+        propose(store).execute(DEMO, "tender", VIGY)
+    assert len(store.runs) == 2
+
+
+def test_list_facts_groups_the_facts_of_an_attribute(store: InMemoryFactStore) -> None:
+    cons = propose(store).execute(DEMO, "tender", VIGY).entity_ids["cons"]
+    more = Proposal(
+        facts=(
+            line(cons, "buyer", "Commune de Vigy", 2),
+            line(cons, "cpv_codes", ["71000000"], 1),
+            line(cons, "cpv_codes", ["71200000"], 2),
+        )
+    )
+    propose(store).execute(DEMO, "tender", more)
+    [consultation] = ListFacts(store, PROFILES).execute(DEMO, FactFilter("consultation")).entities
+    groups = {group.attribute: group for group in consultation.attributes}
+    assert groups["buyer"].agreement is Agreement.CONFIRMED
+    assert [f.fragment_id for f in groups["buyer"].values[0].facts] == [1, 2]
+    assert groups["title"].agreement is Agreement.SINGLE
+    assert groups["cpv_codes"].agreement is Agreement.MANY  # many: true in the profile
 
 
 def test_list_facts_checks_its_page(store: InMemoryFactStore) -> None:
     with pytest.raises(InvalidArgumentError, match="limit: must be between 1 and 50, got 51"):
-        ListFacts(store).execute(DEMO, FactFilter(), 0, 51)
+        ListFacts(store, PROFILES).execute(DEMO, FactFilter(), 0, 51)
 
 
 def test_parse_status() -> None:

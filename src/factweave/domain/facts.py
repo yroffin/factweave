@@ -95,6 +95,15 @@ class Proposal:
 
 
 @dataclass(frozen=True)
+class FactSource:
+    """Where a stored, not rejected fact of an entity attribute comes from."""
+
+    entity_id: int
+    attribute: str
+    fragment_id: int
+
+
+@dataclass(frozen=True)
 class ProposalError:
     """Why one line of a proposal is refused."""
 
@@ -145,18 +154,25 @@ class _Errors:
         return sorted(self.found, key=lambda error: (_SECTIONS.index(error.section), error.index))
 
 
+def _entity_name(ref: EntityRef) -> str:
+    return repr(ref.key) if ref.key is not None else str(ref.entity_id)
+
+
 def validate_proposal(
     profile: Profile,
     proposal: Proposal,
     existing_entities: Mapping[int, str],
     existing_fragments: Set[int],
+    stored_sources: Set[FactSource] = frozenset(),
 ) -> list[ProposalError]:
     """Every error of a proposal; [] when it can be written.
 
     `existing_entities` gives the type of the stored entities it refers to,
-    `existing_fragments` the fragment ids it cites that exist in the project. Errors come
-    by section, then line; within a line: profile rules, entity refs, fragment, repeated
-    single-valued attribute; then the required attributes missing on new entities.
+    `existing_fragments` the fragment ids it cites that exist in the project,
+    `stored_sources` the sources of the stored, not rejected facts of those entities.
+    Errors come by section, then line; within a line: profile rules, entity refs,
+    fragment, single-valued attribute already given from that fragment; then the
+    required attributes missing on new entities.
     """
     errors = _Errors()
     declared: dict[str, str] = {}  # key -> entity type
@@ -178,7 +194,11 @@ def validate_proposal(
             declared[entity.key] = entity.type
             declaring_line[entity.key] = index
 
-    given: dict[EntityRef, dict[str, int]] = {}  # entity -> attribute -> its first fact line
+    given: dict[EntityRef, set[str]] = {}  # entity -> attributes with a fact in the call
+    sources: set[tuple[EntityRef, str, int]] = {
+        (EntityRef(entity_id=source.entity_id), source.attribute, source.fragment_id)
+        for source in stored_sources
+    }
     for index, fact in enumerate(proposal.facts):
         entity_type, ref_error = _resolve(fact.entity, declared, existing_entities)
         entity_spec = None if entity_type is None else profile.entity_type(entity_type)
@@ -196,16 +216,17 @@ def validate_proposal(
             )
         spec = None if entity_spec is None else entity_spec.attribute(fact.attribute)
         if spec is not None:
-            attributes = given.setdefault(fact.entity, {})
-            if fact.attribute in attributes and not spec.many:
+            given.setdefault(fact.entity, set()).add(fact.attribute)
+            source = (fact.entity, fact.attribute, fact.fragment_id)
+            if not spec.many and source in sources:
                 errors.add(
                     "facts",
                     index,
                     "attribute",
-                    f"{fact.attribute!r} holds one value per entity, already given by "
-                    f"facts[{attributes[fact.attribute]}]",
+                    f"entity {_entity_name(fact.entity)} already has {fact.attribute!r} "
+                    f"from fragment {fact.fragment_id}",
                 )
-            attributes.setdefault(fact.attribute, index)
+            sources.add(source)
 
     for index, relation in enumerate(proposal.relations):
         source_type, source_error = _resolve(relation.source, declared, existing_entities)
@@ -238,7 +259,7 @@ def validate_proposal(
         entity_spec = profile.entity_type(declared[key])
         if entity_spec is None:
             continue
-        present = given.get(EntityRef(key=key), {})
+        present = given.get(EntityRef(key=key), set())
         for spec in entity_spec.attributes:
             if spec.required and spec.name not in present:
                 errors.add(
@@ -290,6 +311,17 @@ class ProfileMismatchError(Exception):
         self.profile = profile
 
 
+class ProfileVersionError(Exception):
+    """The project is bound to a newer version of the profile than core has."""
+
+    def __init__(self, project: ProjectName, profile: str, bound: int, loaded: int) -> None:
+        super().__init__(f"Project {project} uses profile {profile} v{bound}; core has v{loaded}")
+        self.project = project
+        self.profile = profile
+        self.bound = bound
+        self.loaded = loaded
+
+
 @dataclass(frozen=True)
 class ProfileBinding:
     """The profile a project is bound to by its first write."""
@@ -333,6 +365,8 @@ class Fact:
     unit: str | None
     raw_text: str | None
     fragment_id: int
+    document_name: str
+    """File name of the document holding the cited fragment."""
     run_id: int
     status: FactStatus
     created_at: datetime
@@ -358,6 +392,102 @@ class EntityFacts:
     relations: tuple[Relation, ...]
 
 
+class Agreement(StrEnum):
+    """How the counted facts of one attribute of one entity agree."""
+
+    SINGLE = "single"
+    """One fact."""
+    CONFIRMED = "confirmed"
+    """Several facts, one value."""
+    CONFLICT = "conflict"
+    """Several values."""
+    MANY = "many"
+    """The attribute holds several values by design (`many: true`)."""
+
+
+@dataclass(frozen=True)
+class AttributeValue:
+    """One distinct value of an attribute, with the facts giving it, in id order."""
+
+    value: RawValue
+    unit: str | None
+    facts: tuple[Fact, ...]
+
+
+@dataclass(frozen=True)
+class AttributeFacts:
+    """The facts of one attribute of one entity, grouped by value."""
+
+    attribute: str
+    agreement: Agreement | None
+    """None when every fact of the attribute is rejected."""
+    values: tuple[AttributeValue, ...]
+
+
+def _value_key(value: RawValue, unit: str | None) -> tuple[object, ...]:
+    """Two facts give the same value when their keys are equal (12 and 12.0 do; true and 1
+    do not)."""
+    if isinstance(value, bool):
+        return ("bool", value, unit)
+    if isinstance(value, int | float):
+        return ("number", float(value), unit)
+    if isinstance(value, list):
+        return ("list", tuple(value), unit)
+    return ("other", value, unit)
+
+
+def group_facts(facts: Sequence[Fact], many: Set[str] = frozenset()) -> tuple[AttributeFacts, ...]:
+    """The facts of one entity grouped by attribute, then by value (value and unit), each
+    group in order of its first fact.
+
+    Agreement counts the facts that are not rejected: `single` for one, `confirmed` for
+    several with one value, `conflict` for several values, None for none. An attribute
+    named in `many` is `many`.
+    """
+    by_attribute: dict[str, dict[tuple[object, ...], list[Fact]]] = {}
+    for fact in sorted(facts, key=lambda fact: fact.id):
+        values = by_attribute.setdefault(fact.attribute, {})
+        values.setdefault(_value_key(fact.value, fact.unit), []).append(fact)
+    grouped = []
+    for attribute, values in by_attribute.items():
+        counted = [
+            [fact for fact in group if fact.status is not FactStatus.REJECTED]
+            for group in values.values()
+        ]
+        agreement: Agreement | None
+        if attribute in many:
+            agreement = Agreement.MANY
+        elif not any(counted):
+            agreement = None
+        elif sum(1 for group in counted if group) > 1:
+            agreement = Agreement.CONFLICT
+        elif sum(len(group) for group in counted) > 1:
+            agreement = Agreement.CONFIRMED
+        else:
+            agreement = Agreement.SINGLE
+        grouped.append(
+            AttributeFacts(
+                attribute,
+                agreement,
+                tuple(
+                    AttributeValue(group[0].value, group[0].unit, tuple(group))
+                    for group in values.values()
+                ),
+            )
+        )
+    return tuple(grouped)
+
+
+@dataclass(frozen=True)
+class EntityAttributes:
+    """An entity with its facts grouped by attribute and the relations it is the source
+    of."""
+
+    entity: Entity
+    attributes: tuple[AttributeFacts, ...]
+    relations: tuple[Relation, ...]
+
+
 @dataclass(frozen=True)
 class FactFilter:
     """`entity_type` keeps entities of that type; `attribute` and `status` keep the
@@ -374,7 +504,7 @@ class FactFilter:
 
 @dataclass(frozen=True)
 class EntityFactsPage:
-    entities: list[EntityFacts] = field(default_factory=list)
+    entities: list[EntityAttributes] = field(default_factory=list)
     total: int = 0
     """Entities matching the filter."""
     next_offset: int | None = None
@@ -395,6 +525,10 @@ class FactStore(Protocol):
         """Those of these fragment ids that exist in the project."""
         ...
 
+    def fact_sources(self, project: ProjectName, entity_ids: Set[int]) -> set[FactSource]:
+        """The sources of the facts of these entities that are not rejected."""
+        ...
+
     def write(
         self,
         project: ProjectName,
@@ -402,8 +536,9 @@ class FactStore(Protocol):
         run: RunInfo,
         proposal: Proposal,
     ) -> ProposalResult:
-        """Bind the project to the profile if not bound yet, and store one run with the
-        entities, facts and relations of a valid proposal, all `proposed`, atomically."""
+        """Bind the project to this profile and version (first write, or a newer
+        version), and store one run with the entities, facts and relations of a valid
+        proposal, all `proposed`, atomically."""
         ...
 
     def count_entities(self, project: ProjectName, fact_filter: FactFilter) -> int: ...

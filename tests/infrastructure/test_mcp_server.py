@@ -35,7 +35,7 @@ class McpWorld:
     store: SqliteDocumentStore
 
     def project(self, name: str) -> None:
-        (self.root / name / "files").mkdir(parents=True)
+        (self.root / name / "files").mkdir(parents=True, exist_ok=True)
 
     def document(self, name: str, fragments: list[Fragment] | None = None) -> int:
         document = self.store.add(DEMO, DocumentFileName(name), NOW)
@@ -295,10 +295,10 @@ async def test_profile_read(world: McpWorld) -> None:
     profile = await world.call("profile_read", name="tender")
     assert profile["name"] == "tender"
     assert next(iter(profile)) == "method"
-    assert len(profile["method"]) == 8
-    assert len(profile["entity_types"]) == 14
-    assert len(profile["relation_types"]) == 16
-    assert profile["vocabularies"]["tax_basis"] == ["HT", "TTC"]
+    assert len(profile["method"]) == 11
+    assert len(profile["entity_types"]) == 17
+    assert len(profile["relation_types"]) == 19
+    assert profile["vocabularies"]["tax_basis"] == ["HT", "TTC", "NET_OF_VAT", "NOT_STATED"]
     consultation = next(e for e in profile["entity_types"] if e["name"] == "consultation")
     assert {
         "name": "procedure",
@@ -477,7 +477,7 @@ async def test_facts_propose_stores_the_vigy_consultation(world: McpWorld) -> No
             "proposed",
         )
     ]
-    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 2)]
+    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 3)]
 
 
 async def test_facts_propose_refuses_bad_lines_and_accepts_them_fixed(world: McpWorld) -> None:
@@ -495,7 +495,8 @@ async def test_facts_propose_refuses_bad_lines_and_accepts_them_fixed(world: Mcp
     assert "Nothing written; fix these lines and call again:" in message
     for expected in [
         "facts[3].value: 'AO' is not in vocabulary procedure (allowed: MAPA,",
-        "facts[6].unit: money needs a unit from tax_basis, got None (allowed: HT, TTC)",
+        "facts[6].unit: money needs a unit from tax_basis, got None "
+        "(allowed: HT, TTC, NET_OF_VAT, NOT_STATED)",
         "facts[7].fragment_id: fragment 999 not found in the project",
         "relations[0].target: HAS_CRITERION cannot point to 'milestone' (allowed: criterion)",
     ]:
@@ -527,12 +528,123 @@ async def test_facts_propose_many_valued_and_single_valued_attributes(world: Mcp
     await world.call("facts_propose", project="demo", profile="tender", **issue)
     twice = vigy(ids)
     twice["facts"].append(
-        {"entity": "cons", "attribute": "buyer", "value": "Mairie", "fragment_id": ids[2]}
+        {"entity": "cons", "attribute": "buyer", "value": "Mairie", "fragment_id": ids[0]}
     )
+    assert "facts[6].attribute: entity 'cons' already has 'buyer' from fragment" in (
+        await world.error("facts_propose", project="demo", profile="tender", **twice)
+    )
+    twice["facts"][6]["fragment_id"] = ids[2]  # another fragment: another source
+    await world.call("facts_propose", project="demo", profile="tender", **twice)
+
+
+async def test_facts_propose_refuses_an_attribute_already_stored_from_the_fragment(
+    world: McpWorld,
+) -> None:
+    ids = await imported_fragments(world)
+    first = await world.call("facts_propose", project="demo", profile="tender", **vigy(ids))
+    cons = first["entity_ids"]["cons"]
+
+    def again(fragment_id: int) -> list[dict[str, Any]]:
+        return [{"entity": cons, "attribute": "buyer", "value": "Mairie",
+                 "fragment_id": fragment_id}]  # fmt: skip
+
     assert (
-        "facts[6].attribute: 'buyer' holds one value per entity, already given by facts[0]"
-        in await world.error("facts_propose", project="demo", profile="tender", **twice)
+        f"facts[0].attribute: entity {cons} already has 'buyer' from fragment {ids[0]}"
+        in await world.error("facts_propose", project="demo", profile="tender", facts=again(ids[0]))
     )
+    with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
+        db.execute("UPDATE fact SET status = 'rejected' WHERE attribute = 'buyer'")  # the UI
+    await world.call("facts_propose", project="demo", profile="tender", facts=again(ids[0]))
+
+
+async def test_facts_list_shows_a_value_confirmed_by_three_documents(world: McpWorld) -> None:
+    rc, ccap, cctp = [
+        (await imported_fragments(world, name))[0] for name in ("rc.pdf", "ccap.pdf", "cctp.pdf")
+    ]
+    proposal = vigy([rc, rc])
+    proposal["facts"] += [
+        {"entity": "cons", "attribute": "reference", "value": "2025-MOE-01", "fragment_id": cited}
+        for cited in (ccap, cctp)
+    ]
+    await world.call("facts_propose", project="demo", profile="tender", **proposal)
+    page = await world.call("facts_list", project="demo", attribute="reference")
+    [reference] = page["entities"][0]["attributes"]
+    assert reference["agreement"] == "confirmed"
+    [value] = reference["values"]
+    assert value["value"] == "2025-MOE-01"
+    assert [(f["fragment_id"], f["document"]) for f in value["facts"]] == [
+        (rc, "rc.pdf"),
+        (ccap, "ccap.pdf"),
+        (cctp, "cctp.pdf"),
+    ]
+
+
+async def test_facts_list_shows_a_conflict_with_both_values(world: McpWorld) -> None:
+    rc = await imported_fragments(world, "rc.pdf")
+    ccap = await imported_fragments(world, "ccap.pdf")
+    proposal = vigy(rc)
+    proposal["facts"] += [
+        {"entity": "cons", "attribute": "execution_duration", "value": months,
+         "unit": "months", "fragment_id": cited}
+        for months, cited in ((12, rc[1]), (10, ccap[0]))
+    ]  # fmt: skip
+    await world.call("facts_propose", project="demo", profile="tender", **proposal)
+    page = await world.call("facts_list", project="demo", attribute="execution_duration")
+    [duration] = page["entities"][0]["attributes"]
+    assert duration["agreement"] == "conflict"
+    assert [
+        (v["value"], v["unit"], [(f["fragment_id"], f["document"]) for f in v["facts"]])
+        for v in duration["values"]
+    ] == [(12, "months", [(rc[1], "rc.pdf")]), (10, "months", [(ccap[0], "ccap.pdf")])]
+
+
+async def test_facts_propose_tender_v3_amounts_and_mission_elements(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    v3 = {
+        "entities": [
+            {"key": "p1", "type": "penalty", "label": "Delay"},
+            {"key": "p2", "type": "penalty", "label": "Absence"},
+            {"key": "pro", "type": "mission_element", "label": "PRO"},
+        ],
+        "facts": [
+            {"entity": "p1", "attribute": "amount", "value": 150, "unit": "NOT_STATED",
+             "fragment_id": ids[0]},
+            {"entity": "p2", "attribute": "amount", "value": 500, "unit": "NET_OF_VAT",
+             "fragment_id": ids[0]},
+            {"entity": "pro", "attribute": "code", "value": "PRO", "fragment_id": ids[1]},
+            {"entity": "pro", "attribute": "already_done", "value": True, "fragment_id": ids[1]},
+            {"entity": "pro", "attribute": "remunerated", "value": True, "fragment_id": ids[1]},
+        ] + [
+            {"entity": key, "attribute": attribute, "value": value, "fragment_id": ids[0]}
+            for key, kind in (("p1", "delay"), ("p2", "absence"))
+            for attribute, value in (("label", f"{kind} penalty"), ("kind", kind))
+        ],
+    }  # fmt: skip
+    await world.call("facts_propose", project="demo", profile="tender", **v3)
+    v3["facts"][2]["value"] = "PROJET"
+    assert (
+        "facts[2].value: 'PROJET' is not in vocabulary mission_code (allowed: ESQ, DIAG, APS, "
+        "APD, PRO, ACT, VISA, EXE, DET, AOR, OPC, SSI, OTHER)"
+        in await world.error("facts_propose", project="demo", profile="tender", **v3)
+    )
+
+
+async def test_facts_propose_moves_a_project_from_tender_v2_to_v3(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
+        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 2)")
+    await world.call("facts_propose", project="demo", profile="tender", **vigy(ids))
+    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 3)]
+
+
+async def test_facts_propose_refuses_a_project_bound_to_a_newer_version(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
+        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 4)")
+    assert "Project demo uses profile tender v4; core has v3" in await world.error(
+        "facts_propose", project="demo", profile="tender", **vigy(ids)
+    )
+    assert table(world, "SELECT COUNT(*) FROM run") == [(0,)]
 
 
 async def test_facts_propose_targets_an_entity_of_an_earlier_run(world: McpWorld) -> None:
@@ -598,22 +710,39 @@ async def test_facts_list_filters_and_paginates(world: McpWorld) -> None:
     page = await world.call("facts_list", project="demo", limit=1)
     assert (page["total"], page["next_offset"]) == (2, 1)
     [entity] = page["entities"]
-    assert {k: v for k, v in entity.items() if k not in {"facts", "relations"}} == {
+    assert {k: v for k, v in entity.items() if k not in {"attributes", "relations"}} == {
         "id": cons,
         "type": "consultation",
         "label": "Vigy",
         "status": "proposed",
         "run_id": result["run_id"],
     }
-    assert entity["facts"][2] == {
-        "fact_id": entity["facts"][2]["fact_id"],
+    assert [a["attribute"] for a in entity["attributes"]] == [
+        "buyer",
+        "title",
+        "reference",
+        "procedure",
+    ]
+    reference = entity["attributes"][2]
+    assert reference == {
         "attribute": "reference",
-        "value": "2025-MOE-01",
-        "unit": None,
-        "raw_text": "Référence : 2025-MOE-01",
-        "fragment_id": ids[0],
-        "status": "proposed",
-        "run_id": result["run_id"],
+        "agreement": "single",
+        "values": [
+            {
+                "value": "2025-MOE-01",
+                "unit": None,
+                "facts": [
+                    {
+                        "fact_id": reference["values"][0]["facts"][0]["fact_id"],
+                        "fragment_id": ids[0],
+                        "document": "rc.pdf",
+                        "raw_text": "Référence : 2025-MOE-01",
+                        "status": "proposed",
+                        "run_id": result["run_id"],
+                    }
+                ],
+            }
+        ],
     }
     assert [(r["type"], r["target_id"]) for r in entity["relations"]] == [
         ("HAS_MILESTONE", deadline)
@@ -624,9 +753,9 @@ async def test_facts_list_filters_and_paginates(world: McpWorld) -> None:
     milestones = await world.call("facts_list", project="demo", entity_type="milestone")
     assert [e["id"] for e in milestones["entities"]] == [deadline]
     by_attribute = await world.call("facts_list", project="demo", attribute="at")
-    assert [(e["id"], [f["attribute"] for f in e["facts"]]) for e in by_attribute["entities"]] == [
-        (deadline, ["at"])
-    ]
+    assert [
+        (e["id"], [a["attribute"] for a in e["attributes"]]) for e in by_attribute["entities"]
+    ] == [(deadline, ["at"])]
     proposed = await world.call("facts_list", project="demo", status="proposed")
     assert proposed["total"] == 2
     validated = await world.call("facts_list", project="demo", status="validated")

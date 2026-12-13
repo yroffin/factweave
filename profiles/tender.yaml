@@ -2,7 +2,7 @@
 # The server generates its validation models from this file. Keys are English;
 # French domain terms appear only as vocabulary values.
 profile: tender
-version: 2
+version: 3
 description: >
   French public procurement files (RC, CCTP, CCAP, AE, BPU, DPGF, DQE).
   Every fact must cite the fragment it comes from.
@@ -22,12 +22,15 @@ method:
   - Keep the document wording in text attributes; translate only into vocabulary codes.
   - Report every contradiction, missing piece, broken or obsolete reference and copy-paste from another project as an issue, with one evidence fact per fragment involved.
   - Search (fragments_search) before reading a whole document.
+  - When a value is stated in several places (the deadline on every cover page, the reference in each document), write one fact per place, each citing its own fragment, with the value as written there.
+  - An amount with no tax basis in the text takes the unit NOT_STATED; "net de TVA" is NET_OF_VAT. Never pick HT or TTC yourself.
+  - For a maîtrise d'œuvre contract, describe each mission element (ESQ, APS, APD, PRO, ACT, VISA, EXE, DET, AOR, OPC, DIAG...) as a mission_element, once per document that speaks of it.
 
 vocabularies:
   document_type: [RC, CCTP, CCAP, CCAG, AE, BPU, DPGF, DQE, DC1, DC2, DC4, DUME, ANNEX, OTHER]
   procedure: [MAPA, OPEN_TENDER, RESTRICTED_TENDER, COMPETITIVE_DIALOGUE, NEGOTIATED, FRAMEWORK, OTHER]
   price_form: [LUMP_SUM, UNIT_PRICE, MIXED]
-  tax_basis: [HT, TTC]
+  tax_basis: [HT, TTC, NET_OF_VAT, NOT_STATED]
   duration_unit: [days, working_days, weeks, months, years]
   milestone_kind:
     [publication, submission_deadline, questions_deadline, answers_deadline, site_visit,
@@ -40,6 +43,9 @@ vocabularies:
   obligation_level: [must, should, may]
   reference_kind: [standard, law, ccag, internal_reference, other]
   alert_severity: [info, warning, error]
+  mission_code: [ESQ, DIAG, APS, APD, PRO, ACT, VISA, EXE, DET, AOR, OPC, SSI, OTHER]
+  clause_kind: [insurance, price_revision, penalty_threshold, penalty_remission, dispute_court, termination, advance_payment, guarantee, other]
+  stakeholder_role: [buyer, buyer_representative, amo, moe, opc, sps, technical_controller, other]
   penalty_kind: [delay, absence, non_conformity, other]
   penalty_basis: [per_calendar_day, per_working_day, per_occurrence, lump_sum]
   issue_kind:
@@ -78,6 +84,7 @@ entity_types:
       at: {type: datetime}
       date: {type: date}
       relative_rule: {type: text}   # e.g. "7 days before submission deadline"
+      mandatory: {type: bool}
 
   dce_document:
     description: A document supplied by the buyer in the tender file (DCE).
@@ -97,6 +104,7 @@ entity_types:
       has_page_limit: {type: bool}  # false when the document says pages are not limited
       max_age: {type: duration}     # e.g. certificates less than 6 months old
       format: {type: string}
+      condition: {type: text}       # e.g. "only if in receivership"
 
   criterion:
     description: Award criterion or sub-criterion.
@@ -114,6 +122,8 @@ entity_types:
       allowed: {type: bool}
       details: {type: text}
       max_candidates: {type: int}   # e.g. negotiation with the best 3
+      mandatory: {type: bool}       # e.g. a site visit that is required
+      proof: {type: text}           # e.g. visit certificate to attach
 
   submission:
     description: How offers are submitted.
@@ -169,6 +179,37 @@ entity_types:
       question: {type: text}               # question to ask the buyer, if any
       severity: {type: enum, vocab: alert_severity}
 
+  mission_element:
+    description: >
+      One element of a maîtrise d'œuvre mission (loi MOP / CCP). Several documents may
+      describe it differently: write one entity per document, the check
+      mission_scope_consistent compares them.
+    attributes:
+      code: {type: enum, vocab: mission_code, required: true}
+      label: {type: text}
+      included: {type: bool}           # part of this contract
+      already_done: {type: bool}       # stated as already performed
+      remunerated: {type: bool}        # listed in the fee breakdown
+      optional: {type: bool}           # option or complementary mission
+      deadline: {type: duration}
+      deadline_text: {type: text}
+
+  stakeholder:
+    description: An actor of the operation and its role (not a contact person).
+    attributes:
+      role: {type: enum, vocab: stakeholder_role, required: true}
+      name: {type: string}
+      details: {type: text}
+
+  clause:
+    description: An administrative clause of the contract (CCAP) with no other type.
+    attributes:
+      kind: {type: enum, vocab: clause_kind, required: true}
+      summary: {type: text, required: true}
+      amount: {type: money}
+      rate: {type: percent}
+      applies: {type: bool}            # false for "no price revision"
+
   reference:
     description: External reference (standard, law article, CCAG, other document).
     attributes:
@@ -190,7 +231,10 @@ relation_types:
   PRODUCES:         {source: requirement, target: deliverable}
   HAS_PENALTY:      {source: [consultation, lot], target: penalty}
   HAS_ISSUE:        {source: consultation, target: issue}
-  CITES:            {source: [requirement, rule, criterion, penalty], target: reference}
+  HAS_MISSION:      {source: [consultation, lot], target: mission_element}
+  HAS_STAKEHOLDER:  {source: consultation, target: stakeholder}
+  HAS_CLAUSE:       {source: consultation, target: clause}
+  CITES:            {source: [requirement, rule, criterion, penalty, clause, mission_element], target: reference}
   REFERS_TO:        {source: [requirement, rule, criterion, required_document], target: dce_document}
 
 # Deterministic checks run by checks_run (implemented in SQL, increment 8).
@@ -218,7 +262,20 @@ checks:
     description: The consultation reference differs between fragments.
   - id: conflicting_values
     severity: warning
-    description: Two non-rejected facts give different values for the same entity attribute (attributes marked many are skipped).
+    description: >
+      Two non-rejected facts give different values for the same attribute of the same
+      entity, usually cited from different fragments (attributes marked many are skipped).
+  - id: mission_scope_consistent
+    severity: warning
+    description: >
+      The mission_element entities of one code disagree on included, already_done,
+      remunerated or optional (e.g. PRO already done but remunerated, OPC excluded in
+      one document and optional in another).
+  - id: single_source
+    severity: info
+    description: >
+      A key consultation fact (reference, submission deadline, procedure) is cited
+      from one document only although several documents are imported.
   - id: deadline_order
     severity: error
     description: Questions deadline must be before submission deadline.

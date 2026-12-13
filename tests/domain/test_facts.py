@@ -1,15 +1,23 @@
-"""validate_proposal and normalise_proposal against a profile shaped like tender.yaml v2."""
+"""validate_proposal, normalise_proposal and group_facts against a profile shaped like
+tender.yaml."""
+
+from datetime import UTC, datetime
 
 import pytest
 
 from factweave.domain.facts import (
+    Agreement,
     EntityRef,
+    Fact,
+    FactSource,
+    FactStatus,
     Proposal,
     ProposalError,
     ProposalRejectedError,
     ProposedEntity,
     ProposedFactLine,
     ProposedRelation,
+    group_facts,
     normalise_proposal,
     validate_proposal,
 )
@@ -21,6 +29,7 @@ from factweave.domain.profiles import (
     RelationType,
     Vocabulary,
 )
+from factweave.domain.validation import RawValue
 
 k = AttributeKind
 PROFILE = Profile(
@@ -106,8 +115,15 @@ VIGY = Proposal(
 )
 
 
-def check(proposal: Proposal, existing: dict[int, str] | None = None) -> list[str]:
-    return [str(e) for e in validate_proposal(PROFILE, proposal, existing or {}, FRAGMENTS)]
+def check(
+    proposal: Proposal,
+    existing: dict[int, str] | None = None,
+    sources: set[FactSource] | None = None,
+) -> list[str]:
+    return [
+        str(e)
+        for e in validate_proposal(PROFILE, proposal, existing or {}, FRAGMENTS, sources or set())
+    ]
 
 
 def test_a_valid_proposal_has_no_error() -> None:
@@ -130,13 +146,27 @@ def test_every_bad_line_gives_an_error_with_its_index() -> None:
         "facts[2].value: 'AO' is not in vocabulary procedure (allowed: MAPA, OPEN_TENDER)",
         "facts[5].unit: money needs a unit from tax_basis, got None (allowed: HT, TTC)",
         "facts[6].fragment_id: fragment 99 not found in the project",
-        "facts[6].attribute: 'buyer' holds one value per entity, already given by facts[0]",
         "relations[0].source: HAS_MILESTONE cannot start from 'milestone' (allowed: consultation)",
         "relations[0].target: HAS_MILESTONE cannot point to 'consultation' (allowed: milestone)",
     ]
 
 
-def test_a_many_attribute_takes_several_facts_a_single_one_does_not() -> None:
+def test_a_single_attribute_takes_one_fact_per_fragment() -> None:
+    three_sources = Proposal(
+        entities=VIGY.entities,
+        facts=(*VIGY.facts, fact("cons", "buyer", "Vigy", 11), fact("cons", "buyer", "Vigy", 12)),
+    )
+    assert check(three_sources) == []
+    twice = Proposal(
+        entities=VIGY.entities,
+        facts=(*VIGY.facts, fact("cons", "buyer", "Mairie de Vigy", 10)),
+    )
+    assert check(twice) == [
+        "facts[5].attribute: entity 'cons' already has 'buyer' from fragment 10"
+    ]
+
+
+def test_a_many_attribute_takes_several_facts_from_one_fragment() -> None:
     issue = ProposedEntity("i1", "issue", "Deadline differs")
     proposal = Proposal(
         entities=(issue,),
@@ -144,16 +174,22 @@ def test_a_many_attribute_takes_several_facts_a_single_one_does_not() -> None:
             fact("i1", "kind", "contradiction"),
             fact("i1", "summary", "RC and AE differ"),
             fact("i1", "evidence", "RC: 15 April", 10),
-            fact("i1", "evidence", "AE: 16 April", 11),
+            fact("i1", "evidence", "AE: 16 April", 10),
         ),
     )
     assert check(proposal) == []
-    twice = Proposal(
-        entities=VIGY.entities,
-        facts=(*VIGY.facts, fact("cons", "buyer", "Mairie de Vigy", 12)),
+
+
+def test_a_single_attribute_already_stored_from_the_fragment_is_refused() -> None:
+    proposal = Proposal(
+        facts=(
+            fact(EntityRef(entity_id=4), "buyer", "Vigy", 10),
+            fact(EntityRef(entity_id=4), "buyer", "Vigy", 11),
+        )
     )
-    assert check(twice) == [
-        "facts[5].attribute: 'buyer' holds one value per entity, already given by facts[0]"
+    stored = {FactSource(4, "buyer", 10), FactSource(4, "title", 11), FactSource(5, "buyer", 11)}
+    assert check(proposal, {4: "consultation"}, stored) == [
+        "facts[0].attribute: entity 4 already has 'buyer' from fragment 10"
     ]
 
 
@@ -233,3 +269,77 @@ def test_an_entity_ref_has_a_key_or_an_id() -> None:
         EntityRef()
     with pytest.raises(ValueError, match="either a key or an entity id"):
         EntityRef(key="a", entity_id=1)
+
+
+AT = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def stored_fact(
+    fact_id: int,
+    attribute: str,
+    value: RawValue,
+    fragment_id: int,
+    unit: str | None = None,
+    status: FactStatus = FactStatus.PROPOSED,
+) -> Fact:
+    return Fact(
+        fact_id,
+        1,
+        attribute,
+        value,
+        unit,
+        None,
+        fragment_id,
+        f"doc{fragment_id}.pdf",
+        1,
+        status,
+        AT,
+    )
+
+
+def test_grouping_by_attribute_and_value_gives_the_agreement() -> None:
+    facts = [
+        stored_fact(1, "reference", "2025-MOE-01", 10),
+        stored_fact(2, "duration", 12, 10, "months"),
+        stored_fact(3, "reference", "2025-MOE-01", 11),
+        stored_fact(4, "duration", 10, 11, "months"),
+        stored_fact(5, "buyer", "Vigy", 10),
+        stored_fact(6, "duration", 12.0, 12, "months"),
+    ]
+    reference, duration, buyer = group_facts(facts)
+    assert (reference.attribute, reference.agreement) == ("reference", Agreement.CONFIRMED)
+    [value] = reference.values
+    assert [f.id for f in value.facts] == [1, 3]
+    assert duration.agreement is Agreement.CONFLICT
+    assert [(v.value, v.unit, [f.id for f in v.facts]) for v in duration.values] == [
+        (12, "months", [2, 6]),
+        (10, "months", [4]),
+    ]
+    assert buyer.agreement is Agreement.SINGLE
+
+
+def test_grouping_tells_units_and_booleans_apart() -> None:
+    [amount] = group_facts(
+        [stored_fact(1, "a", 150, 10, "HT"), stored_fact(2, "a", 150, 11, "TTC")]
+    )
+    assert amount.agreement is Agreement.CONFLICT
+    [flag] = group_facts([stored_fact(1, "a", True, 10), stored_fact(2, "a", 1, 11)])
+    assert len(flag.values) == 2
+
+
+def test_rejected_facts_are_listed_but_not_counted() -> None:
+    rejected = FactStatus.REJECTED
+    [duration] = group_facts(
+        [stored_fact(1, "d", 12, 10, "months"), stored_fact(2, "d", 10, 11, "months", rejected)]
+    )
+    assert duration.agreement is Agreement.SINGLE
+    assert len(duration.values) == 2
+    [gone] = group_facts([stored_fact(1, "d", 12, 10, "months", rejected)])
+    assert gone.agreement is None
+
+
+def test_a_many_attribute_has_no_conflict() -> None:
+    [evidence] = group_facts(
+        [stored_fact(1, "evidence", "RC", 10), stored_fact(2, "evidence", "AE", 11)], {"evidence"}
+    )
+    assert evidence.agreement is Agreement.MANY

@@ -40,11 +40,11 @@ def write(folder: Path, text: str, name: str = "mini.yaml") -> Path:
 
 def test_tender_profile_counts() -> None:
     profile = YamlProfileRepository(PROFILES).get("tender")
-    assert profile.version == 2
-    assert len(profile.entity_types) == 14
-    assert len(profile.relation_types) == 16
-    assert len(profile.checks) == 9
-    assert len(profile.method) == 8
+    assert profile.version == 3
+    assert len(profile.entity_types) == 17
+    assert len(profile.relation_types) == 19
+    assert len(profile.checks) == 11
+    assert len(profile.method) == 11
     assert profile.method[0] == "Never guess. Leave out an attribute the documents do not state."
 
 
@@ -83,6 +83,30 @@ def test_tender_profile_validates_facts_and_relations() -> None:
     assert "MAPA" in error.allowed
     assert validate_relation(profile, "EVALUATES", "criterion", "required_document") == []
     assert validate_relation(profile, "EVALUATES", "milestone", "lot") != []
+
+
+def test_tender_profile_v3_facts() -> None:
+    profile = YamlProfileRepository(PROFILES).get("tender")
+    assert validate_fact(profile, ProposedFact("penalty", "amount", 150, "NOT_STATED")) == []
+    assert validate_fact(profile, ProposedFact("penalty", "amount", 500, "NET_OF_VAT")) == []
+    for attribute, value in (("code", "PRO"), ("already_done", True), ("remunerated", True)):
+        assert validate_fact(profile, ProposedFact("mission_element", attribute, value)) == []
+    [error] = validate_fact(profile, ProposedFact("mission_element", "code", "PROJET"))
+    assert error.field == "value"
+    assert error.allowed[:3] == ("ESQ", "DIAG", "APS")
+    assert validate_fact(profile, ProposedFact("rule", "mandatory", True)) == []
+    assert validate_fact(profile, ProposedFact("rule", "proof", "Visit certificate")) == []
+    assert validate_fact(profile, ProposedFact("milestone", "mandatory", True)) == []
+    assert validate_fact(profile, ProposedFact("required_document", "condition", "If any")) == []
+    assert validate_fact(profile, ProposedFact("stakeholder", "role", "amo")) == []
+    assert validate_fact(profile, ProposedFact("clause", "kind", "price_revision")) == []
+    assert validate_relation(profile, "HAS_MISSION", "lot", "mission_element") == []
+    assert validate_relation(profile, "HAS_STAKEHOLDER", "consultation", "stakeholder") == []
+    assert validate_relation(profile, "HAS_CLAUSE", "consultation", "clause") == []
+    assert validate_relation(profile, "CITES", "clause", "reference") == []
+    assert validate_relation(profile, "CITES", "mission_element", "reference") == []
+    check_ids = {check.id for check in profile.checks}
+    assert {"mission_scope_consistent", "single_source"} <= check_ids
 
 
 def test_tender_profile_v2_facts() -> None:

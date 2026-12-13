@@ -8,7 +8,7 @@ itself (ADR 0001): facts come in through `facts_propose` (see mcp.md).
 | Item         | Content                                                                    |
 |--------------|----------------------------------------------------------------------------|
 | **entity**   | A thing of the file (the consultation, a criterion, a penalty, an issue...): an entity type of the profile and a label |
-| **fact**     | One attribute value of one entity. It cites one fragment and keeps the wording found there (`raw_text`) |
+| **fact**     | One attribute value of one entity. It cites one fragment and keeps the wording found there (`raw_text`). A value stated in several places gives one fact per place |
 | **relation** | Links a source entity to a target entity with a relation type of the profile. It cites the fragment that states it |
 | **run**      | What one `facts_propose` call wrote: when, by which client, with the client's note |
 
@@ -18,9 +18,14 @@ Everything is written `proposed`. A status is never changed over MCP (ADR 0001).
 ## Profile of a project
 - A project is bound to one profile by its first write: the profile's name and
   version at that moment are stored.
-- Later writes must name a profile with the same name; the version is not compared,
-  and the stored version stays. Any other profile is refused with
-  `Project <name> uses profile <profile>`, and nothing is written.
+- Later writes must name a profile with the same name. Any other profile is refused
+  with `Project <name> uses profile <profile>`, and nothing is written.
+- Versions are compared (see profiles.md, Versions):
+  - the loaded version is the bound one: the write goes on;
+  - it is higher: the write goes on and binds the project to the loaded version;
+  - it is lower: the write is refused with
+    `Project <name> uses profile <profile> v<bound>; core has v<loaded>`, and nothing
+    is written.
 
 ## Proposal
 A proposal holds three lists, 1 to 500 lines in all (otherwise
@@ -42,7 +47,11 @@ order:
    1. the profile rules (profiles.md, Validating a fact), on the type of the entity;
    2. the entity is a declared key or an existing entity id;
    3. the `fragment_id` exists in the project;
-   4. an attribute that is not `many` appears at most once per entity in the call.
+   4. an attribute that is not `many` has at most one fact per entity and fragment:
+      neither twice in the call, nor in the call when the entity already has a fact of
+      that attribute from that fragment that is not rejected. Several facts of one
+      attribute citing different fragments are accepted. An attribute marked `many`
+      takes any number of facts, from any fragment.
 3. **Relations**:
    1. the profile rules (profiles.md, Validating a relation), on the types of the
       source and the target;
@@ -59,7 +68,7 @@ closed list:
 
 ```
 facts[12].value: 'AO' is not in vocabulary procedure (allowed: MAPA, OPEN_TENDER, ...)
-facts[6].attribute: 'buyer' holds one value per entity, already given by facts[0]
+facts[6].attribute: entity 'cons' already has 'buyer' from fragment 31
 relations[0].target: HAS_CRITERION cannot point to 'milestone' (allowed: criterion)
 entities[2].attributes: required attribute 'label' has no fact in this call
 ```
@@ -71,7 +80,8 @@ they come in the order of the checks.
 - **All or nothing**: when there is any error, nothing is written and every error is
   returned. The client fixes the lines and calls again.
 - Otherwise one transaction writes:
-  - the binding to the profile, on the project's first write;
+  - the binding to the profile, on the project's first write or when the loaded
+    version is higher;
   - one run;
   - the entities;
   - the facts and relations, all `proposed`.
@@ -82,8 +92,30 @@ they come in the order of the checks.
   interleave (the project lock, documents.md, Concurrent changes).
 
 ## Listing
-Entities are listed in id order, each with its facts and with the relations it is the
-source of, in id order.
+Entities are listed in id order, each with its facts grouped by attribute and with the
+relations it is the source of, in id order.
+
+### Grouping by attribute
+The facts of one entity are grouped by attribute, then by value; each group comes in
+the order of its first fact, and its facts in id order. Two facts give the same value
+when their stored values (strings already trimmed) and units are equal; numbers
+compare by value (`12` and `12.0` are one value), `true` and `1` are two values.
+Each fact keeps its fragment and the file name of that fragment's document.
+
+Each attribute gets an `agreement`, counting its facts that are not rejected
+(rejected facts are listed but not counted):
+
+| Agreement   | When                                                          |
+|-------------|---------------------------------------------------------------|
+| `single`    | one fact                                                      |
+| `confirmed` | several facts, one value                                      |
+| `conflict`  | several values                                                |
+| `many`      | the attribute is marked `many` in the profile, whatever its facts |
+| none        | every fact of the attribute is rejected                       |
+
+The attributes marked `many` are read from the profile the project is bound to;
+before the first write, or when that profile is no longer loaded, no attribute is.
+The check `conflicting_values` relies on the same grouping.
 
 Filters:
 - `entity_type` keeps the entities of that type.
@@ -91,6 +123,7 @@ Filters:
 - `status` keeps only the facts and relations with that status. An unknown status
   fails with `status: must be one of proposed, validated, rejected, got '<status>'`.
 - When `attribute` or `status` is given, an entity with no matching fact is left out.
+- The grouping and the agreement apply to the facts kept by the filters.
 
 A list is paginated over entities with `offset` and `limit` (1 to 50, default 20). It
 gives the number of matching entities and the offset of the next page (none after the

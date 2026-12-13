@@ -46,10 +46,12 @@ from factweave.domain.documents import (
     FragmentNotFoundError,
 )
 from factweave.domain.facts import (
-    EntityFacts,
+    AttributeFacts,
+    EntityAttributes,
     EntityRef,
     FactFilter,
     ProfileMismatchError,
+    ProfileVersionError,
     Proposal,
     ProposalRejectedError,
     ProposedEntity,
@@ -242,13 +244,25 @@ class ProposalOut(BaseModel):
 
 class FactOut(BaseModel):
     fact_id: int
-    attribute: str
-    value: ValueIn
-    unit: str | None
-    raw_text: str | None
     fragment_id: int
+    document: str
+    """File name of the document holding the fragment."""
+    raw_text: str | None
     status: str
     run_id: int
+
+
+class ValueOut(BaseModel):
+    value: ValueIn
+    unit: str | None
+    facts: list[FactOut]
+
+
+class AttributeFactsOut(BaseModel):
+    attribute: str
+    agreement: str | None
+    """single, confirmed, conflict or many; null when every fact is rejected."""
+    values: list[ValueOut]
 
 
 class RelationOut(BaseModel):
@@ -266,7 +280,7 @@ class EntityOut(BaseModel):
     label: str
     status: str
     run_id: int
-    facts: list[FactOut]
+    attributes: list[AttributeFactsOut]
     relations: list[RelationOut]
 
 
@@ -311,26 +325,39 @@ def _client_info(ctx: Context) -> ClientInfo:
     return ClientInfo(params.client_info.name, params.client_info.version)
 
 
-def _entity_out(item: EntityFacts) -> EntityOut:
+def _attribute_out(group: AttributeFacts) -> AttributeFactsOut:
+    return AttributeFactsOut(
+        attribute=group.attribute,
+        agreement=None if group.agreement is None else group.agreement.value,
+        values=[
+            ValueOut(
+                value=value.value,
+                unit=value.unit,
+                facts=[
+                    FactOut(
+                        fact_id=fact.id,
+                        fragment_id=fact.fragment_id,
+                        document=fact.document_name,
+                        raw_text=fact.raw_text,
+                        status=fact.status.value,
+                        run_id=fact.run_id,
+                    )
+                    for fact in value.facts
+                ],
+            )
+            for value in group.values
+        ],
+    )
+
+
+def _entity_out(item: EntityAttributes) -> EntityOut:
     return EntityOut(
         id=item.entity.id,
         type=item.entity.type,
         label=item.entity.label,
         status=item.entity.status.value,
         run_id=item.entity.run_id,
-        facts=[
-            FactOut(
-                fact_id=fact.id,
-                attribute=fact.attribute,
-                value=fact.value,
-                unit=fact.unit,
-                raw_text=fact.raw_text,
-                fragment_id=fact.fragment_id,
-                status=fact.status.value,
-                run_id=fact.run_id,
-            )
-            for fact in item.facts
-        ],
+        attributes=[_attribute_out(group) for group in item.attributes],
         relations=[
             RelationOut(
                 relation_id=relation.id,
@@ -542,7 +569,7 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
 
         Follow every rule of `method` when you extract facts. An attribute with
         `many: true` may hold several values for one entity, one fact each; the others
-        hold one value.
+        hold one value, with one fact per fragment stating it.
 
         Attribute types: string, text, int, bool, date (YYYY-MM-DD), datetime (ISO 8601
         with offset), money (number, unit from vocabulary tax_basis), percent (0-100),
@@ -568,8 +595,9 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             "duration (duration_unit); raw_text the wording found in the fragment. "
             "relations: [{type, source, target, fragment_id}], source and target like "
             "entity. Every fact and relation cites the fragment_id it comes from. A new "
-            "entity needs a fact for each required attribute; an attribute without "
-            "many: true takes one fact per entity. "
+            "entity needs a fact for each required attribute. An attribute without "
+            "many: true takes one fact per fragment: when a value is stated in several "
+            "places, write one fact per place, each citing its own fragment. "
             f"At most {MAX_LINES_PER_PROPOSAL} lines in all per call. All or nothing: on "
             "any error nothing is written and every faulty line is listed "
             "(facts[3].value: ...); fix them and call again. The first write binds the "
@@ -597,6 +625,7 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         except (
             ProfileNotFoundError,
             ProfileMismatchError,
+            ProfileVersionError,
             ProposalRejectedError,
             InvalidArgumentError,
         ) as error:
@@ -608,7 +637,11 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         description=(
             "List the entities stored in a project, in id order, with their facts and the "
             "relations they are the source of; check it before facts_propose to avoid "
-            "duplicates and to reuse entity ids. Filters: entity_type keeps entities of "
+            "duplicates and to reuse entity ids. Facts are grouped by attribute, then by "
+            "value, each value with its facts (fragment_id, document); agreement counts the "
+            "facts not rejected: single (one fact), confirmed (several facts, one value), "
+            "conflict (several values), many (attribute with many: true), null (all "
+            "rejected). Filters: entity_type keeps entities of "
             "that type; attribute and status (proposed, validated, rejected) keep only the "
             "matching facts (status the relations too) and the entities having one. "
             f"limit: 1 to {MAX_ENTITIES_PER_LIST} entities, default "

@@ -13,6 +13,7 @@ from factweave.domain.facts import (
     EntityRef,
     Fact,
     FactFilter,
+    FactSource,
     FactStatus,
     ProfileBinding,
     Proposal,
@@ -64,9 +65,10 @@ def _fact(row: tuple[Any, ...]) -> Fact:
         unit=row[4],
         raw_text=row[5],
         fragment_id=row[6],
-        run_id=row[7],
-        status=FactStatus(row[8]),
-        created_at=datetime.fromisoformat(row[9]),
+        document_name=row[7],
+        run_id=row[8],
+        status=FactStatus(row[9]),
+        created_at=datetime.fromisoformat(row[10]),
     )
 
 
@@ -116,6 +118,19 @@ class SqliteFactStore:
             ).fetchall()
         return {row[0] for row in rows}
 
+    def fact_sources(self, project: ProjectName, entity_ids: Set[int]) -> set[FactSource]:
+        if not entity_ids or not self._path(project).exists():
+            return set()
+        with connect(self._path(project)) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT DISTINCT entity_id, attribute, fragment_id FROM fact
+                WHERE entity_id IN ({_placeholders(len(entity_ids))}) AND status != ?
+                """,
+                [*entity_ids, FactStatus.REJECTED.value],
+            ).fetchall()
+        return {FactSource(row[0], row[1], row[2]) for row in rows}
+
     def write(
         self,
         project: ProjectName,
@@ -127,7 +142,10 @@ class SqliteFactStore:
         proposed = FactStatus.PROPOSED.value
         with write_transaction(self._path(project)) as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO project_profile (id, name, version) VALUES (1, ?, ?)",
+                """
+                INSERT INTO project_profile (id, name, version) VALUES (1, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET name = excluded.name, version = excluded.version
+                """,
                 (binding.name, binding.version),
             )
             run_id = _inserted_id(
@@ -230,8 +248,11 @@ class SqliteFactStore:
                 for row in connection.execute(
                     f"""
                     SELECT f.id, f.entity_id, f.attribute, f.value, f.unit, f.raw_text,
-                        f.fragment_id, f.run_id, f.status, f.created_at
-                    FROM fact f WHERE f.entity_id IN ({_placeholders(len(ids))}){fact_where}
+                        f.fragment_id, d.file_name, f.run_id, f.status, f.created_at
+                    FROM fact f
+                    JOIN fragment g ON g.id = f.fragment_id
+                    JOIN document d ON d.id = g.document_id
+                    WHERE f.entity_id IN ({_placeholders(len(ids))}){fact_where}
                     ORDER BY f.id
                     """,
                     [*ids, *fact_parameters],

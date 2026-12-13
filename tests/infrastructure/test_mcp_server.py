@@ -82,7 +82,9 @@ async def test_lists_exactly_the_read_tools(world: McpWorld) -> None:
     assert sorted(t.name for t in tools) == [
         "document_outline",
         "documents_list",
+        "fragments_get",
         "fragments_read",
+        "fragments_search",
         "profile_read",
         "profiles_list",
         "projects_list",
@@ -110,10 +112,15 @@ async def test_projects_list(world: McpWorld) -> None:
     assert await world.call("projects_list") == ["demo", "tender-b"]
 
 
-@pytest.mark.parametrize("tool", ["documents_list", "document_outline", "fragments_read"])
+@pytest.mark.parametrize(
+    "tool",
+    ["documents_list", "document_outline", "fragments_read", "fragments_search", "fragments_get"],
+)
 @pytest.mark.parametrize("name", ["missing", "Not valid"])
 async def test_unknown_or_invalid_project(world: McpWorld, tool: str, name: str) -> None:
-    assert f"Project {name} not found" in await world.error(tool, project=name, document_id=1)
+    assert f"Project {name} not found" in await world.error(
+        tool, project=name, document_id=1, query="x", fragment_ids=[1]
+    )
 
 
 async def test_documents_list(world: McpWorld) -> None:
@@ -296,3 +303,82 @@ async def test_profile_read(world: McpWorld) -> None:
 
 async def test_profile_read_unknown(world: McpWorld) -> None:
     assert "Profile nope not found" in await world.error("profile_read", name="nope")
+
+
+async def test_fragments_search(world: McpWorld) -> None:
+    world.project("demo")
+    rc = world.document(
+        "rc.pdf",
+        [
+            Fragment(0, "Règlement\nLe délai de remise", ("Règlement",), (2,), ()),
+            Fragment(1, "Autre chose", (), (3,), ()),
+        ],
+    )
+    cctp = world.document("cctp.pdf", [Fragment(0, "Les délais", (), (), ())])
+    page = await world.call("fragments_search", project="demo", query="DELAI*")
+    assert page["total"] == 2
+    assert page["next_offset"] is None
+    first = next(hit for hit in page["hits"] if hit["document_id"] == rc)
+    assert first == {
+        "fragment_id": first["fragment_id"],
+        "document_id": rc,
+        "file_name": "rc.pdf",
+        "position": 0,
+        "headings": ["Règlement"],
+        "pages": [2],
+        "snippet": "Règlement Le [délai] de remise",
+    }
+    assert {hit["document_id"] for hit in page["hits"]} == {rc, cctp}
+    only = await world.call("fragments_search", project="demo", query="délais", document_id=cctp)
+    assert [hit["document_id"] for hit in only["hits"]] == [cctp]
+    paged = await world.call("fragments_search", project="demo", query="délai*", limit=1)
+    assert (len(paged["hits"]), paged["total"], paged["next_offset"]) == (1, 2, 1)
+
+
+async def test_fragments_search_errors(world: McpWorld) -> None:
+    world.project("demo")
+    world.document("rc.pdf", fragments(1))
+    for arguments, message in [
+        ({"query": '"'}, "query: no word to search"),
+        ({"query": "( -"}, "query: no word to search"),
+        ({"query": "x", "document_id": 99}, "Document 99 not found"),
+        ({"query": "x", "limit": 51}, "limit: must be between 1 and 50, got 51"),
+        ({"query": "x", "offset": -1}, "offset: must be 0 or more, got -1"),
+    ]:
+        assert message in await world.error("fragments_search", project="demo", **arguments)
+    for query in ["NEAR(", "a:b", "-x"]:  # words, never an FTS5 syntax error
+        page = await world.call("fragments_search", project="demo", query=query)
+        assert page["total"] == 0
+
+
+async def test_fragments_get(world: McpWorld) -> None:
+    world.project("demo")
+    document_id = world.document("rc.pdf", fragments(3))
+    ids = [
+        f["fragment_id"]
+        for f in (await world.call("fragments_read", project="demo", document_id=document_id))[
+            "fragments"
+        ]
+    ]
+    result = await world.call("fragments_get", project="demo", fragment_ids=[ids[2], ids[0]])
+    assert [f["position"] for f in result["fragments"]] == [2, 0]
+    assert result["fragments"][0] == {
+        "fragment_id": ids[2],
+        "position": 2,
+        "headings": ["Article"],
+        "pages": [1],
+        "text": "Article\ntext 2",
+        "truncated": False,
+    }
+    assert result["remaining_ids"] == []
+
+
+async def test_fragments_get_errors(world: McpWorld) -> None:
+    world.project("demo")
+    world.document("rc.pdf", fragments(1))
+    assert "Fragment 99 not found" in await world.error(
+        "fragments_get", project="demo", fragment_ids=[1, 99]
+    )
+    assert "fragment_ids: must hold 1 to 20 ids, got 21" in await world.error(
+        "fragments_get", project="demo", fragment_ids=list(range(1, 22))
+    )

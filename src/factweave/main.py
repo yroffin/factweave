@@ -25,7 +25,12 @@ from factweave.application.projects import (
     ListProjects,
     PurgeDeletedProjects,
 )
-from factweave.application.reading import OutlineDocument, ReadFragments
+from factweave.application.reading import (
+    GetFragments,
+    OutlineDocument,
+    ReadFragments,
+    SearchFragments,
+)
 from factweave.infrastructure.docling_serve import DoclingServeConverter
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles, SystemClock
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
@@ -85,6 +90,8 @@ def build_app() -> FastAPI:
             list_documents=ListDocuments(store),
             outline_document=OutlineDocument(store),
             read_fragments=ReadFragments(store),
+            search_fragments=SearchFragments(store),
+            get_fragments=GetFragments(store),
             list_profiles=ListProfiles(profiles),
             get_profile=GetProfile(profiles),
         )

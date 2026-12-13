@@ -16,7 +16,9 @@ from factweave.domain.documents import (
     Fragment,
     FragmentFilter,
     FragmentLocation,
+    FragmentQuery,
     ImportDurations,
+    NoSearchWordError,
 )
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure import sqlite_documents
@@ -61,7 +63,7 @@ def test_first_write_creates_the_schema_at_the_current_version(
 ) -> None:
     store.add(DEMO, DocumentFileName("a.pdf"), NOW)
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"document", "fragment", "docling_document"} <= tables
 
@@ -432,7 +434,7 @@ def test_a_version_3_database_is_upgraded_without_durations(
     assert document.durations is None
     assert store.fragments(DEMO, 1, FragmentFilter(), 0, 20)[0].fragment.text == "text"
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
 
 def test_a_migration_applied_meanwhile_by_another_connection_is_not_applied_again(
@@ -453,3 +455,182 @@ def test_a_migration_applied_meanwhile_by_another_connection_is_not_applied_agai
     with closing(sqlite3.connect(path, isolation_level=None)) as late:
         migrate(late, path)  # saw the version before, finds the schema done under the lock
         assert real_version(late) == SCHEMA_VERSION
+
+
+# Searching fragments (change 0001)
+
+
+def search_ids(store: SqliteDocumentStore, text: str, document_id: int | None = None) -> list[int]:
+    return [hit.fragment_id for hit in store.search(DEMO, FragmentQuery(text, document_id)).hits]
+
+
+def imported_named(store: SqliteDocumentStore, name: str, fragments: list[Fragment]) -> list[int]:
+    document = store.add(DEMO, DocumentFileName(name), NOW)
+    store.complete(DEMO, document.id, fragments, "{}")
+    return [s.id for s in store.fragments(DEMO, document.id, FragmentFilter(), 0, 50)]
+
+
+def test_a_version_4_database_is_upgraded_and_its_fragments_are_searchable(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    with database(tmp_path) as db:  # what a core knowing migrations 1 to 4 created
+        for migration in MIGRATIONS[:4]:
+            for statement in migration:
+                db.execute(statement)
+        db.execute(
+            "INSERT INTO document (id, file_name, status, imported_at)"
+            " VALUES (1, 'rc.pdf', 'imported', ?)",
+            (NOW.isoformat(),),
+        )
+        db.execute(
+            "INSERT INTO fragment (id, document_id, position, text, headings, pages, item_refs)"
+            " VALUES (7, 1, 0, 'Le délai de remise', '[\"Règlement\"]', '[2]', '[]'),"
+            " (8, 1, 1, 'Autre chose', '[]', '[3]', '[]')"
+        )
+        db.execute("PRAGMA user_version = 4")
+
+    page = store.search(DEMO, FragmentQuery("délai"))
+    assert (page.total, page.next_offset) == (1, None)
+    [hit] = page.hits
+    assert (hit.fragment_id, hit.document_id, hit.file_name.value) == (7, 1, "rc.pdf")
+    assert (hit.position, hit.headings, hit.pages) == (0, ("Règlement",), (2,))
+    assert hit.snippet == "Le [délai] de remise"
+    with database(tmp_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
+
+
+def test_searching_never_creates_the_database(store: SqliteDocumentStore, tmp_path: Path) -> None:
+    assert store.search(DEMO, FragmentQuery("délai")).total == 0
+    assert store.fragments_by_id(DEMO, [1]) == []
+    assert not (tmp_path / "demo" / "db.sqlite").exists()
+
+
+@pytest.mark.parametrize("query", ["delai", "DÉLAI", "délai", "Délai", "de\u0301lai"])
+def test_case_and_accents_are_ignored(store: SqliteDocumentStore, query: str) -> None:
+    ids = imported_named(
+        store,
+        "rc.pdf",
+        [
+            Fragment(0, "Le délai", (), (), ()),
+            Fragment(1, "Le DELAI", (), (), ()),
+            Fragment(2, "Autre", (), (), ()),
+        ],
+    )
+    assert sorted(search_ids(store, query)) == ids[:2]
+
+
+def test_a_prefix_finds_longer_words(store: SqliteDocumentStore) -> None:
+    ids = imported_named(
+        store,
+        "rc.pdf",
+        [Fragment(0, "Les pénalités de retard", (), (), ()), Fragment(1, "pénal", (), (), ())],
+    )
+    assert search_ids(store, "pénalit*") == ids[:1]
+    assert search_ids(store, "pénalit") == []
+
+
+def test_a_phrase_needs_its_words_together(store: SqliteDocumentStore) -> None:
+    ids = imported_named(
+        store,
+        "rc.pdf",
+        [
+            Fragment(0, "La visite obligatoire du site", (), (), ()),
+            Fragment(1, "La visite du site est obligatoire", (), (), ()),
+        ],
+    )
+    assert search_ids(store, '"visite obligatoire"') == ids[:1]
+    assert sorted(search_ids(store, "obligatoire visite")) == ids  # words in any order
+
+
+def test_or_finds_either_word(store: SqliteDocumentStore) -> None:
+    ids = imported_named(
+        store,
+        "rc.pdf",
+        [
+            Fragment(0, "Le lycée", (), (), ()),
+            Fragment(1, "La gendarmerie", (), (), ()),
+            Fragment(2, "La mairie", (), (), ()),
+        ],
+    )
+    assert sorted(search_ids(store, "lycée OR gendarmerie")) == ids[:2]
+    assert search_ids(store, "lycée gendarmerie") == []  # without OR, all words are needed
+
+
+@pytest.mark.parametrize(
+    "query",
+    ['"', "(", "NEAR(", "a:b", "-x", "text:x", "x AND", "NOT x", "^x", "x OR OR", '"x" *', "{x}"],
+)
+def test_no_query_raises_an_fts5_error(store: SqliteDocumentStore, query: str) -> None:
+    imported_named(store, "rc.pdf", [Fragment(0, "a b x near text", (), (), ())])
+    try:
+        page = store.search(DEMO, FragmentQuery(query))
+    except NoSearchWordError:
+        return
+    assert page.total == len(page.hits)
+
+
+def test_a_word_in_the_headings_ranks_above_the_same_word_in_the_text(
+    store: SqliteDocumentStore,
+) -> None:
+    in_text, in_headings = imported_named(
+        store,
+        "rc.pdf",
+        [
+            Fragment(0, "lycée", ("bâtiment",), (), ()),
+            Fragment(1, "bâtiment", ("lycée",), (), ()),
+        ],
+    )
+    assert search_ids(store, "lycée") == [in_headings, in_text]
+
+
+def test_equal_ranks_follow_the_document_order(store: SqliteDocumentStore) -> None:
+    first = imported_named(store, "a.pdf", [Fragment(i, "délai", (), (), ()) for i in range(3)])
+    second = imported_named(store, "b.pdf", [Fragment(0, "délai", (), (), ())])
+    assert search_ids(store, "délai") == first + second
+
+
+def test_reimport_and_deletion_keep_the_index_in_step(store: SqliteDocumentStore) -> None:
+    old = imported_named(store, "rc.pdf", [Fragment(0, "délai", (), (), ())])
+    kept = imported_named(store, "cctp.pdf", [Fragment(0, "délai", (), (), ())])
+    [document, other] = store.list(DEMO)
+    store.restart(DEMO, document.id)
+    assert search_ids(store, "délai") == kept
+    store.complete(DEMO, document.id, [Fragment(0, "nouveau délai", (), (), ())], "{}")
+    [new] = search_ids(store, "nouveau")
+    assert new not in old
+    assert sorted(search_ids(store, "délai")) == sorted([new, *kept])
+    store.delete(DEMO, other.id)
+    assert search_ids(store, "délai") == [new]
+
+
+def test_document_id_restricts_the_hits(store: SqliteDocumentStore) -> None:
+    first = imported_named(store, "a.pdf", [Fragment(0, "délai", (), (), ())])
+    second = imported_named(store, "b.pdf", [Fragment(0, "délai", (), (), ())])
+    [a, b] = store.list(DEMO)
+    assert search_ids(store, "délai", a.id) == first
+    assert search_ids(store, "délai", b.id) == second
+
+
+def test_search_is_paginated(store: SqliteDocumentStore) -> None:
+    ids = imported_named(store, "rc.pdf", [Fragment(i, "délai", (), (), ()) for i in range(5)])
+    first = store.search(DEMO, FragmentQuery("délai", limit=2))
+    last = store.search(DEMO, FragmentQuery("délai", offset=4, limit=2))
+    beyond = store.search(DEMO, FragmentQuery("délai", offset=9, limit=2))
+    assert ([h.fragment_id for h in first.hits], first.total, first.next_offset) == (ids[:2], 5, 2)
+    assert ([h.fragment_id for h in last.hits], last.next_offset) == (ids[4:], None)
+    assert (beyond.hits, beyond.total, beyond.next_offset) == ([], 5, None)
+
+
+def test_snippets_are_short_and_mark_the_matches(store: SqliteDocumentStore) -> None:
+    text = "Préambule. " * 100 + "Le délai de remise des offres. " + "Suite. " * 100
+    imported_named(store, "rc.pdf", [Fragment(0, text, ("Règlement",), (1,), ())])
+    [hit] = store.search(DEMO, FragmentQuery("délai remise")).hits
+    assert len(hit.snippet) <= 300
+    assert "Le [délai] de [remise] des offres." in hit.snippet
+    assert hit.snippet.startswith("…") and hit.snippet.endswith("…")
+
+
+def test_fragments_by_id(store: SqliteDocumentStore) -> None:
+    ids = imported_named(store, "rc.pdf", LOCATED)
+    found = store.fragments_by_id(DEMO, [ids[2], ids[0], 999])
+    assert sorted((s.id, s.fragment) for s in found) == [(ids[0], LOCATED[0]), (ids[2], LOCATED[2])]

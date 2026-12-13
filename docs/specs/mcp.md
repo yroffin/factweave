@@ -18,8 +18,17 @@ A failed call is an MCP tool error (`isError: true`) whose text is
 `Error executing tool <tool>: <message>`. Messages:
 - `Project <name> not found`: no project with that name, or an invalid name;
 - `Document <id> not found`: no document with that id in the project;
+- `Fragment <id> not found`: no fragment with that id in the project;
 - `Profile <name> not found`: no profile with that name;
-- `limit: must be between 1 and 50, got <n>`, `offset: must be 0 or more, got <n>`.
+- `limit: must be between 1 and 50, got <n>`, `offset: must be 0 or more, got <n>`;
+- `query: no word to search`, `fragment_ids: must hold 1 to 20 ids, got <n>`.
+
+## Reading strategy
+The server instructions and the tool descriptions tell the client how to read a
+project without reading every fragment: `document_outline` first, then
+`fragments_search` to find where a subject is treated, then `fragments_get` on the
+hits or `fragments_read` on a section. Reading a whole document page by page is the
+last resort.
 
 ## Tools
 Each tool returns structured content; a list is returned as `{"result": [...]}`.
@@ -78,6 +87,33 @@ longer than 100 000 characters is returned alone, its text cut at 100 000 charac
 with `truncated: true`. The rest of a cut text cannot be read over MCP.
 
 A document `importing` or `failed` has no fragment: `total` is 0.
+
+### `fragments_search(project, query, document_id?, offset?, limit?)`
+The fragments of the project matching a full-text query, best first (see
+documents.md, Searching fragments, for the query syntax and the ranking).
+
+| Argument      | Default | Meaning                                         |
+|---------------|---------|-------------------------------------------------|
+| `query`       |         | Words, `"phrases"`, `prefix*`, `OR`             |
+| `document_id` | none    | Search only that document                       |
+| `offset`      | `0`     | Skip that many hits                             |
+| `limit`       | `20`    | At most that many hits, from 1 to 50            |
+
+Response:
+- `hits`: each with `fragment_id`, `document_id`, `file_name`, `position`,
+  `headings`, `pages`, `snippet` (at most 300 characters, matches in `[` `]`, `…`
+  where cut);
+- `total`: number of hits;
+- `next_offset`: the `offset` of the next page; `null` after the last hit.
+
+### `fragments_get(project, fragment_ids)`
+The fragments with these ids (1 to 20), in the order asked:
+- `fragments`: each like in `fragments_read`;
+- `remaining_ids`: the ids left out by the 100 000 character cap, in the order asked;
+  `[]` when every fragment was returned. As in `fragments_read`, the first fragment
+  is always returned, cut with `truncated: true` if longer than the cap.
+
+An unknown id fails with `Fragment <id> not found` and returns nothing.
 
 ### `profiles_list()`
 The profiles (see profiles.md), sorted by name: each with `name` and `description`.

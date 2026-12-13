@@ -17,13 +17,23 @@ from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.projects import ListProjects
 from factweave.application.reading import (
     DEFAULT_FRAGMENTS_PER_READ,
+    DEFAULT_HITS_PER_SEARCH,
+    MAX_FRAGMENTS_PER_GET,
     MAX_FRAGMENTS_PER_READ,
+    MAX_HITS_PER_SEARCH,
     MAX_TEXT_PER_READ,
+    FragmentView,
+    GetFragments,
     InvalidArgumentError,
     OutlineDocument,
     ReadFragments,
+    SearchFragments,
 )
-from factweave.domain.documents import DocumentNotFoundError, FragmentFilter
+from factweave.domain.documents import (
+    DocumentNotFoundError,
+    FragmentFilter,
+    FragmentNotFoundError,
+)
 from factweave.domain.profiles import Profile, ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 
@@ -58,6 +68,38 @@ class FragmentPageOut(BaseModel):
     fragments: list[FragmentOut]
     total: int
     next_offset: int | None
+
+
+class SearchHitOut(BaseModel):
+    fragment_id: int
+    document_id: int
+    file_name: str
+    position: int
+    headings: list[str]
+    pages: list[int]
+    snippet: str
+
+
+class SearchPageOut(BaseModel):
+    hits: list[SearchHitOut]
+    total: int
+    next_offset: int | None
+
+
+class FragmentSelectionOut(BaseModel):
+    fragments: list[FragmentOut]
+    remaining_ids: list[int]
+
+
+def _fragment_out(fragment: FragmentView) -> FragmentOut:
+    return FragmentOut(
+        fragment_id=fragment.id,
+        position=fragment.position,
+        headings=list(fragment.headings),
+        pages=list(fragment.pages),
+        text=fragment.text,
+        truncated=fragment.truncated,
+    )
 
 
 class ProfileSummaryOut(BaseModel):
@@ -136,6 +178,8 @@ class McpUseCases:
     list_documents: ListDocuments
     outline_document: OutlineDocument
     read_fragments: ReadFragments
+    search_fragments: SearchFragments
+    get_fragments: GetFragments
     list_profiles: ListProfiles
     get_profile: GetProfile
 
@@ -144,9 +188,12 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
     server = MCPServer(
         "factweave",
         instructions=(
-            "Read the documents of a factweave project: projects_list, then documents_list, "
-            "document_outline to find sections, and fragments_read to read fragments. "
-            "profile_read tells what may be extracted. Facts must cite a fragment_id."
+            "Read the documents of a factweave project: projects_list, then documents_list. "
+            "Do not read whole documents: read document_outline first, then find where a "
+            "subject is treated with fragments_search, then read only what you need with "
+            "fragments_get (by fragment_id) or fragments_read on a section. Reading a whole "
+            "document page by page is the last resort. profile_read tells what may be "
+            "extracted. Facts must cite a fragment_id."
         ),
     )
 
@@ -184,7 +231,8 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
     def document_outline(project: str, document_id: int) -> list[OutlineEntryOut]:
         """List the headings of a document, in order: one entry per distinct heading path.
 
-        Use a heading as the section of fragments_read.
+        Read it first to know how the document is organised, then use fragments_search to
+        find a subject, and a heading as the section of fragments_read.
         """
         name = open_project(project)
         try:
@@ -208,7 +256,9 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             f"limit: 1 to {MAX_FRAGMENTS_PER_READ}, default {DEFAULT_FRAGMENTS_PER_READ}. "
             f"One response holds at most {MAX_TEXT_PER_READ} characters of text: it may "
             "return fewer fragments than limit, and a longer fragment is cut "
-            "(truncated: true). Continue with offset=next_offset until it is null."
+            "(truncated: true). Continue with offset=next_offset until it is null. "
+            "Prefer document_outline, fragments_search and fragments_get: read a section, "
+            "not a whole document page by page, unless nothing else works."
         ),
     )
     def fragments_read(
@@ -227,19 +277,76 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         except (DocumentNotFoundError, InvalidArgumentError) as error:
             raise ToolError(str(error)) from error
         return FragmentPageOut(
-            fragments=[
-                FragmentOut(
-                    fragment_id=fragment.id,
-                    position=fragment.position,
-                    headings=list(fragment.headings),
-                    pages=list(fragment.pages),
-                    text=fragment.text,
-                    truncated=fragment.truncated,
+            fragments=[_fragment_out(fragment) for fragment in result.fragments],
+            total=result.total,
+            next_offset=result.next_offset,
+        )
+
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Search the fragments of a project, or of one document (document_id), to find "
+            "where a subject is treated without reading everything. Returns hits, best "
+            "first: fragment_id, document, position, headings, pages and a snippet (at most "
+            "300 characters, matches in [ ], … where cut); then read the fragments you need "
+            "with fragments_get, or their section with fragments_read. Query syntax: all "
+            'words are required, in any order; "two words" is a phrase; a word ending with '
+            "* is a prefix (pénalit* finds pénalités); OR between two words or phrases "
+            "(lycée OR gendarmerie); case and accents are ignored (delai finds délai); any "
+            "other character separates words. "
+            f"limit: 1 to {MAX_HITS_PER_SEARCH}, default {DEFAULT_HITS_PER_SEARCH}; "
+            "total counts every hit; continue with offset=next_offset until it is null."
+        ),
+    )
+    def fragments_search(
+        project: str,
+        query: str,
+        document_id: int | None = None,
+        offset: int = 0,
+        limit: int = DEFAULT_HITS_PER_SEARCH,
+    ) -> SearchPageOut:
+        name = open_project(project)
+        try:
+            result = use_cases.search_fragments.execute(name, query, document_id, offset, limit)
+        except (DocumentNotFoundError, InvalidArgumentError) as error:
+            raise ToolError(str(error)) from error
+        return SearchPageOut(
+            hits=[
+                SearchHitOut(
+                    fragment_id=hit.fragment_id,
+                    document_id=hit.document_id,
+                    file_name=str(hit.file_name),
+                    position=hit.position,
+                    headings=list(hit.headings),
+                    pages=list(hit.pages),
+                    snippet=hit.snippet,
                 )
-                for fragment in result.fragments
+                for hit in result.hits
             ],
             total=result.total,
             next_offset=result.next_offset,
+        )
+
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            f"Read fragments by their fragment_id (1 to {MAX_FRAGMENTS_PER_GET} ids, from "
+            "fragments_search or a fact), in the order asked, with the same fields as "
+            f"fragments_read. One response holds at most {MAX_TEXT_PER_READ} characters of "
+            "text: the ids left out are listed in remaining_ids, ask them again; a longer "
+            "fragment is returned alone and cut (truncated: true). An unknown id fails and "
+            "returns nothing."
+        ),
+    )
+    def fragments_get(project: str, fragment_ids: list[int]) -> FragmentSelectionOut:
+        name = open_project(project)
+        try:
+            result = use_cases.get_fragments.execute(name, fragment_ids)
+        except (FragmentNotFoundError, InvalidArgumentError) as error:
+            raise ToolError(str(error)) from error
+        return FragmentSelectionOut(
+            fragments=[_fragment_out(fragment) for fragment in result.fragments],
+            remaining_ids=result.remaining_ids,
         )
 
     @server.tool(annotations=_READ_ONLY)

@@ -1,8 +1,9 @@
 """Documents imported into a project and their fragments (spec: docs/specs/documents.md)."""
 
 import builtins
+import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
@@ -121,6 +122,126 @@ class FragmentFilter:
     section: str | None = None
 
 
+class NoSearchWordError(ValueError):
+    """A search query holds no word to search."""
+
+    def __init__(self) -> None:
+        super().__init__("no word to search")
+
+
+@dataclass(frozen=True)
+class SearchTerm:
+    """One word, or several words forming a phrase; `prefix` lets the last word start a
+    longer one."""
+
+    words: tuple[str, ...]
+    prefix: bool = False
+
+
+def _is_word_char(char: str) -> bool:
+    return char.isalnum()
+
+
+def parse_search_terms(text: str) -> tuple[tuple[SearchTerm, ...], ...]:
+    """Parse the query syntax of docs/specs/documents.md (Searching fragments).
+
+    Returns groups that are all required (AND); a group matches when any of its terms
+    does (OR). Words are runs of letters and digits; every other character separates
+    them. `"..."` is a phrase (an unclosed quote runs to the end), a word directly
+    followed by `*` is a prefix, `OR` between two terms joins them. Raise
+    NoSearchWordError when no word is left.
+    """
+    text = unicodedata.normalize("NFC", text)
+    tokens: list[SearchTerm | None] = []  # None stands for the OR operator
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            end = text.find('"', index + 1)
+            end = len(text) if end == -1 else end
+            words = _words(text[index + 1 : end])
+            if words:
+                tokens.append(SearchTerm(words))
+            index = end + 1
+        elif _is_word_char(char):
+            end = index
+            while end < len(text) and _is_word_char(text[end]):
+                end += 1
+            word = text[index:end]
+            prefix = end < len(text) and text[end] == "*"
+            tokens.append(None if word == "OR" and not prefix else SearchTerm((word,), prefix))
+            index = end + 1 if prefix else end
+        else:
+            index += 1
+    groups: list[list[SearchTerm]] = []
+    joining = False
+    for token in tokens:
+        if token is None:
+            joining = bool(groups)  # an OR with no term before it is dropped
+        elif joining:
+            groups[-1].append(token)
+            joining = False
+        else:
+            groups.append([token])
+    if not groups:
+        raise NoSearchWordError
+    return tuple(tuple(group) for group in groups)
+
+
+def _words(text: str) -> tuple[str, ...]:
+    words: list[str] = []
+    current: list[str] = []
+    for char in text + " ":
+        if _is_word_char(char):
+            current.append(char)
+        elif current:
+            words.append("".join(current))
+            current = []
+    return tuple(words)
+
+
+@dataclass(frozen=True)
+class FragmentQuery:
+    """A full-text search over the fragments of a project, or of one document."""
+
+    text: str
+    document_id: int | None = None
+    offset: int = 0
+    limit: int = 20
+    terms: tuple[tuple[SearchTerm, ...], ...] = field(init=False, compare=False)
+    """The parsed text: groups all required, terms of a group alternatives."""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "terms", parse_search_terms(self.text))
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    fragment_id: int
+    document_id: int
+    file_name: DocumentFileName
+    position: int
+    headings: tuple[str, ...]
+    pages: tuple[int, ...]
+    snippet: str
+    """At most 300 characters of the text around the matches, matches in `[` `]`."""
+
+
+@dataclass(frozen=True)
+class SearchPage:
+    hits: list[SearchHit]
+    total: int
+    """Fragments matching the query."""
+    next_offset: int | None
+    """Offset of the next page; None when the last hit was returned."""
+
+
+class FragmentNotFoundError(Exception):
+    def __init__(self, fragment_id: int) -> None:
+        super().__init__(f"Fragment {fragment_id} not found")
+        self.fragment_id = fragment_id
+
+
 class DocumentAlreadyExistsError(Exception):
     def __init__(self, file_name: DocumentFileName) -> None:
         super().__init__(f"Document {file_name} already exists")
@@ -211,6 +332,18 @@ class DocumentStore(Protocol):
         self, project: ProjectName, document_id: int
     ) -> builtins.list[FragmentLocation]:
         """Return where every fragment of the document sits, in document order."""
+        ...
+
+    def search(self, project: ProjectName, query: FragmentQuery) -> SearchPage:
+        """Return the fragments matching the query, best first (bm25, headings weighted
+        2, text 1; ties in document order), from `query.offset`."""
+        ...
+
+    def fragments_by_id(
+        self, project: ProjectName, fragment_ids: Sequence[int]
+    ) -> builtins.list[StoredFragment]:
+        """Return the stored fragments among these ids, in any order; unknown ids are
+        left out."""
         ...
 
     def complete(

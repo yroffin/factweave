@@ -6,6 +6,11 @@ from factweave.domain.documents import (
     DocumentNotFoundError,
     DocumentStore,
     FragmentFilter,
+    FragmentNotFoundError,
+    FragmentQuery,
+    NoSearchWordError,
+    SearchPage,
+    StoredFragment,
 )
 from factweave.domain.projects import ProjectName
 
@@ -13,6 +18,9 @@ DEFAULT_FRAGMENTS_PER_READ = 20
 MAX_FRAGMENTS_PER_READ = 50
 MAX_TEXT_PER_READ = 100_000
 """Characters of fragment text in one read; keeps responses to the AI client small."""
+DEFAULT_HITS_PER_SEARCH = 20
+MAX_HITS_PER_SEARCH = 50
+MAX_FRAGMENTS_PER_GET = 20
 
 
 class InvalidArgumentError(ValueError):
@@ -48,6 +56,39 @@ class OutlineEntry:
     fragment_count: int
 
 
+def _check_page(offset: int, limit: int, max_limit: int) -> None:
+    if not 1 <= limit <= max_limit:
+        raise InvalidArgumentError("limit", f"must be between 1 and {max_limit}, got {limit}")
+    if offset < 0:
+        raise InvalidArgumentError("offset", f"must be 0 or more, got {offset}")
+
+
+def _capped_views(candidates: list[StoredFragment]) -> list[FragmentView]:
+    """The fragments in order while their texts hold MAX_TEXT_PER_READ characters; the
+    first one always, cut and marked truncated when longer."""
+    views: list[FragmentView] = []
+    used = 0
+    for stored in candidates:
+        text = stored.fragment.text
+        if views and used + len(text) > MAX_TEXT_PER_READ:
+            break  # the next read starts with this fragment
+        truncated = len(text) > MAX_TEXT_PER_READ
+        text = text[:MAX_TEXT_PER_READ]
+        used += len(text)
+        views.append(
+            FragmentView(
+                id=stored.id,
+                position=stored.fragment.position,
+                headings=stored.fragment.headings,
+                pages=stored.fragment.pages,
+                text=text,
+                truncated=truncated,
+                item_refs=stored.fragment.item_refs,
+            )
+        )
+    return views
+
+
 def _require_document(store: DocumentStore, project: ProjectName, document_id: int) -> None:
     if store.get(project, document_id) is None:
         raise DocumentNotFoundError(document_id)
@@ -70,35 +111,11 @@ class ReadFragments:
         offset: int = 0,
         limit: int = DEFAULT_FRAGMENTS_PER_READ,
     ) -> FragmentPage:
-        if not 1 <= limit <= MAX_FRAGMENTS_PER_READ:
-            raise InvalidArgumentError(
-                "limit", f"must be between 1 and {MAX_FRAGMENTS_PER_READ}, got {limit}"
-            )
-        if offset < 0:
-            raise InvalidArgumentError("offset", f"must be 0 or more, got {offset}")
+        _check_page(offset, limit, MAX_FRAGMENTS_PER_READ)
         _require_document(self._store, project, document_id)
         total = self._store.count_fragments(project, document_id, fragment_filter)
         candidates = self._store.fragments(project, document_id, fragment_filter, offset, limit)
-        views: list[FragmentView] = []
-        used = 0
-        for stored in candidates:
-            text = stored.fragment.text
-            if views and used + len(text) > MAX_TEXT_PER_READ:
-                break  # the next read starts with this fragment
-            truncated = len(text) > MAX_TEXT_PER_READ
-            text = text[:MAX_TEXT_PER_READ]
-            used += len(text)
-            views.append(
-                FragmentView(
-                    id=stored.id,
-                    position=stored.fragment.position,
-                    headings=stored.fragment.headings,
-                    pages=stored.fragment.pages,
-                    text=text,
-                    truncated=truncated,
-                    item_refs=stored.fragment.item_refs,
-                )
-            )
+        views = _capped_views(candidates)
         next_offset = offset + len(views)
         return FragmentPage(views, total, next_offset if next_offset < total else None)
 
@@ -124,3 +141,62 @@ class OutlineDocument:
                 counts[location.headings] = 0
             counts[location.headings] += 1
         return [OutlineEntry(path, first_pages[path], count) for path, count in counts.items()]
+
+
+class SearchFragments:
+    """Fragments of a project, or of one document, matching a full-text query, best
+    first and paginated.
+
+    Raises DocumentNotFoundError or InvalidArgumentError.
+    """
+
+    def __init__(self, store: DocumentStore) -> None:
+        self._store = store
+
+    def execute(
+        self,
+        project: ProjectName,
+        text: str,
+        document_id: int | None = None,
+        offset: int = 0,
+        limit: int = DEFAULT_HITS_PER_SEARCH,
+    ) -> SearchPage:
+        _check_page(offset, limit, MAX_HITS_PER_SEARCH)
+        try:
+            query = FragmentQuery(text, document_id, offset, limit)
+        except NoSearchWordError as error:
+            raise InvalidArgumentError("query", str(error)) from error
+        if document_id is not None:
+            _require_document(self._store, project, document_id)
+        return self._store.search(project, query)
+
+
+@dataclass(frozen=True)
+class FragmentSelection:
+    fragments: list[FragmentView]
+    """The fragments asked, in the order asked, within MAX_TEXT_PER_READ characters."""
+    remaining_ids: list[int]
+    """Ids asked but left out by the character cap, in the order asked; ask them again."""
+
+
+class GetFragments:
+    """Fragments of a project by their ids, in the order asked, capped in characters.
+
+    Raises FragmentNotFoundError or InvalidArgumentError.
+    """
+
+    def __init__(self, store: DocumentStore) -> None:
+        self._store = store
+
+    def execute(self, project: ProjectName, fragment_ids: list[int]) -> FragmentSelection:
+        if not 1 <= len(fragment_ids) <= MAX_FRAGMENTS_PER_GET:
+            raise InvalidArgumentError(
+                "fragment_ids",
+                f"must hold 1 to {MAX_FRAGMENTS_PER_GET} ids, got {len(fragment_ids)}",
+            )
+        found = {s.id: s for s in self._store.fragments_by_id(project, fragment_ids)}
+        for fragment_id in fragment_ids:
+            if fragment_id not in found:
+                raise FragmentNotFoundError(fragment_id)
+        views = _capped_views([found[fragment_id] for fragment_id in fragment_ids])
+        return FragmentSelection(views, fragment_ids[len(views) :])

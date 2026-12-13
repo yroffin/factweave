@@ -1,6 +1,7 @@
 """In-memory fakes of the ports, shared by application and UI tests."""
 
 import threading
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,11 @@ from factweave.domain.documents import (
     Fragment,
     FragmentFilter,
     FragmentLocation,
+    FragmentQuery,
     ImportDurations,
+    SearchHit,
+    SearchPage,
+    SearchTerm,
     StoredFragment,
 )
 from factweave.domain.profiles import (
@@ -145,6 +150,40 @@ class InMemoryDocumentStore:
             for s in self.stored_fragments.get((project, document_id), [])
         ]
 
+    def search(self, project: ProjectName, query: FragmentQuery) -> SearchPage:
+        """Matches like the FTS5 index, without ranking: hits in document order."""
+        hits = [
+            SearchHit(
+                stored.id,
+                document.id,
+                document.file_name,
+                stored.fragment.position,
+                stored.fragment.headings,
+                stored.fragment.pages,
+                stored.fragment.text[:300],
+            )
+            for document in self.documents.get(project, [])
+            if query.document_id in (None, document.id)
+            for stored in self.stored_fragments.get((project, document.id), [])
+            if all(any(_matches(term, stored.fragment) for term in group) for group in query.terms)
+        ]
+        page = hits[query.offset : query.offset + query.limit]
+        next_offset = query.offset + len(page)
+        return SearchPage(
+            page, len(hits), next_offset if page and next_offset < len(hits) else None
+        )
+
+    def fragments_by_id(
+        self, project: ProjectName, fragment_ids: Sequence[int]
+    ) -> list[StoredFragment]:
+        return [
+            stored
+            for (owner, _), fragments in self.stored_fragments.items()
+            if owner == project
+            for stored in fragments
+            if stored.id in fragment_ids
+        ]
+
     def _update(self, project: ProjectName, document_id: int, **changes: object) -> None:
         documents = self.documents[project]
         index = next(i for i, d in enumerate(documents) if d.id == document_id)
@@ -215,6 +254,27 @@ class InMemoryDocumentStore:
         self.stored_json.pop((project, document_id), None)
         self.documents[project].remove(current)
         return current.file_name
+
+
+def _tokens(text: str) -> list[str]:
+    """Words without case and diacritics, as the FTS5 tokenizer sees them."""
+    plain = "".join(
+        c for c in unicodedata.normalize("NFD", text.casefold()) if not unicodedata.combining(c)
+    )
+    return "".join(c if c.isalnum() else " " for c in plain).split()
+
+
+def _matches(term: SearchTerm, fragment: Fragment) -> bool:
+    words = [token for word in term.words for token in _tokens(word)]
+    for column in (fragment.text, " ".join(fragment.headings)):
+        tokens = _tokens(column)
+        for start in range(len(tokens) - len(words) + 1):
+            window = tokens[start : start + len(words)]
+            if window[:-1] == words[:-1] and (
+                window[-1].startswith(words[-1]) if term.prefix else window[-1] == words[-1]
+            ):
+                return True
+    return False
 
 
 class InMemoryDocumentFiles:

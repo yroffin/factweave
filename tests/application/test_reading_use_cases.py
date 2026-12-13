@@ -1,19 +1,24 @@
+from typing import Any
+
 import pytest
 from fakes import FIXED_NOW, InMemoryDocumentStore
 
 from factweave.application.reading import (
     MAX_TEXT_PER_READ,
     FragmentView,
+    GetFragments,
     InvalidArgumentError,
     OutlineDocument,
     OutlineEntry,
     ReadFragments,
+    SearchFragments,
 )
 from factweave.domain.documents import (
     DocumentFileName,
     DocumentNotFoundError,
     Fragment,
     FragmentFilter,
+    FragmentNotFoundError,
 )
 from factweave.domain.projects import ProjectName
 
@@ -152,3 +157,98 @@ def test_outline_lists_each_heading_path_once_in_order() -> None:
         OutlineEntry(("A", "A.1"), 2, 2),
         OutlineEntry(("B",), None, 1),
     ]
+
+
+# Searching and getting fragments (change 0001)
+
+
+def searchable() -> tuple[InMemoryDocumentStore, int, int]:
+    store = InMemoryDocumentStore()
+    first = imported(store, [fragment(0, (), (), "Le délai"), fragment(1, (), (), "autre")])
+    second = store.add(DEMO, DocumentFileName("cctp.pdf"), FIXED_NOW)
+    store.complete(DEMO, second.id, [fragment(0, (), (), "délai")], "{}")
+    return store, first, second.id
+
+
+def test_search_finds_the_fragments_of_every_document() -> None:
+    store, first, second = searchable()
+    page = SearchFragments(store).execute(DEMO, "délai")
+    assert [(hit.document_id, hit.position) for hit in page.hits] == [(first, 0), (second, 0)]
+    assert (page.total, page.next_offset) == (2, None)
+
+
+def test_search_in_one_document() -> None:
+    store, _, second = searchable()
+    page = SearchFragments(store).execute(DEMO, "délai", document_id=second)
+    assert [hit.document_id for hit in page.hits] == [second]
+
+
+def test_search_in_an_unknown_document() -> None:
+    store, _, _ = searchable()
+    with pytest.raises(DocumentNotFoundError, match="Document 99 not found"):
+        SearchFragments(store).execute(DEMO, "délai", document_id=99)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({"text": ""}, "query: no word to search"),
+        ({"text": "( : -"}, "query: no word to search"),
+        ({"text": "x", "limit": 51}, "limit: must be between 1 and 50, got 51"),
+        ({"text": "x", "limit": 0}, "limit: must be between 1 and 50, got 0"),
+        ({"text": "x", "offset": -1}, "offset: must be 0 or more, got -1"),
+    ],
+)
+def test_search_arguments(arguments: dict[str, Any], message: str) -> None:
+    store, _, _ = searchable()
+    with pytest.raises(InvalidArgumentError) as raised:
+        SearchFragments(store).execute(DEMO, **arguments)
+    assert str(raised.value) == message
+
+
+def test_get_returns_the_fragments_in_the_order_asked() -> None:
+    store = InMemoryDocumentStore()
+    imported(store, numbered(5))
+    selection = GetFragments(store).execute(DEMO, [4, 1, 3])
+    assert [view.id for view in selection.fragments] == [4, 1, 3]
+    assert selection.fragments[1] == FragmentView(
+        1, 0, ("Title",), (1,), "text 0", truncated=False, item_refs=()
+    )
+    assert selection.remaining_ids == []
+
+
+def test_get_takes_one_to_twenty_ids() -> None:
+    store = InMemoryDocumentStore()
+    imported(store, numbered(25))
+    assert len(GetFragments(store).execute(DEMO, list(range(1, 21))).fragments) == 20
+    for ids in ([], list(range(1, 22))):
+        with pytest.raises(InvalidArgumentError) as raised:
+            GetFragments(store).execute(DEMO, ids)
+        assert str(raised.value) == f"fragment_ids: must hold 1 to 20 ids, got {len(ids)}"
+
+
+def test_get_an_unknown_id_returns_nothing() -> None:
+    store = InMemoryDocumentStore()
+    imported(store, numbered(2))
+    with pytest.raises(FragmentNotFoundError, match="Fragment 9 not found"):
+        GetFragments(store).execute(DEMO, [1, 9, 2])
+
+
+def test_get_keeps_the_text_cap_and_tells_the_ids_left_out() -> None:
+    store = InMemoryDocumentStore()
+    half = "x" * (MAX_TEXT_PER_READ // 2)
+    imported(
+        store,
+        [
+            fragment(0, (), (), half),
+            fragment(1, (), (), half),
+            fragment(2, (), (), "y"),
+            fragment(3, (), (), "z" * (MAX_TEXT_PER_READ + 1)),
+        ],
+    )
+    get = GetFragments(store)
+    selection = get.execute(DEMO, [1, 2, 3])
+    assert ([v.id for v in selection.fragments], selection.remaining_ids) == ([1, 2], [3])
+    [long] = get.execute(DEMO, [4, 3]).fragments
+    assert long.truncated and len(long.text) == MAX_TEXT_PER_READ
+    assert get.execute(DEMO, [4, 3]).remaining_ids == [3]

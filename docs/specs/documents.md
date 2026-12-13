@@ -202,6 +202,42 @@ headers; docling may also start a part with a stray `| - |` line.
   alone and cut, marked truncated.
 - Reading an unknown document fails with `Document <id> not found`.
 
+## Searching fragments
+- A full-text search looks for fragments of a project, or of one document, by the
+  words of their text and of their heading path.
+- Query syntax; no query can cause an error other than the one below:
+  - words are runs of letters and digits; every other character separates words;
+  - every word is required (AND), in any order;
+  - `"two words"` is a phrase: the words in that order, next to each other (an
+    unclosed quote runs to the end of the query; inside a phrase, `*` separates
+    words);
+  - a word directly followed by `*` is a prefix: `pénalit*` finds pénalité,
+    pénalités;
+  - `OR`, in capitals, between two words or phrases finds either; it binds tighter
+    than AND (`visite lycée OR caserne` is `visite AND (lycée OR caserne)`). An `OR`
+    with no word or phrase on one side is ignored; `or` in lower case is a word.
+  - Case and accents are ignored: `delai`, `DÉLAI` and `délai` find the same
+    fragments. No stemming: `délai` does not find `délais`.
+- A query with no word left fails with `query: no word to search`.
+- Searching in an unknown document fails with `Document <id> not found`.
+- Hits are ranked by relevance (bm25, the heading path weighing twice the text);
+  equal ranks follow the document order (document id, then position).
+- Each hit gives the `fragment_id`, the document id and file name, the position,
+  the heading path, the pages and a snippet.
+- The snippet is at most 300 characters of the fragment text, whitespace runs made one
+  space. It starts a little before the match followed by the most matches, matches
+  are wrapped in `[` `]`, and `…` marks where the text is cut. A match is never cut.
+  A fragment matching only by its heading path gives the start of its text.
+- A search is paginated with `offset` and `limit` (1 to 50, default 20) and gives the
+  number of hits and the offset of the next page (none after the last hit).
+- Fragments can be read by their ids: 1 to 20 ids, returned in the order asked, with
+  the same 100 000 character cap as a read. The fragments past the cap are left out
+  and their ids returned, to be asked again; the first fragment is always returned,
+  cut and marked truncated if longer. An unknown id fails with
+  `Fragment <id> not found` and returns nothing; more than 20 ids, or none, fail with
+  `fragment_ids: must hold 1 to 20 ids, got <n>`.
+- A project without a database has no hit; searching never creates it.
+
 ## Outline
 - The outline of a document lists each distinct heading path once, in order of first
   appearance, with the smallest page of its first fragment and its number of
@@ -220,8 +256,8 @@ headers; docling may also start a part with a stray `| - |` line.
   without duplicates) and its JSON. A reference that leads nowhere gives no label
   and no JSON.
 
-Fragments and the outline are served over MCP (see mcp.md); the converted document
-is not.
+Fragments, their search and the outline are served over MCP (see mcp.md); the
+converted document is not.
 
 ## Storage
 - `projects/<name>/db.sqlite`, tables `document`, `fragment` and `docling_document`
@@ -234,7 +270,11 @@ is not.
   imported before have no converted document until they are re-imported. Versions 2
   and 3 rebuild `fragment` and `document` with AUTOINCREMENT, keeping their ids: an id
   is never given again. Version 4 adds the durations to `document`
-  (`waited_seconds`, `converted_seconds`, empty until imported).
+  (`waited_seconds`, `converted_seconds`, empty until imported). Version 5 adds the
+  full-text index `fragment_fts` (SQLite FTS5, ADR 0008) over the `text` and
+  `headings` of `fragment`, tokenizer `unicode61 remove_diacritics 2`, filled with the
+  fragments already stored; triggers update it whenever fragments are inserted or
+  deleted (import, re-import, document deletion).
 - A database newer than `core` is refused with
   `<path> has schema version <n>; this core knows up to <m>`. As every project
   database is opened at startup (see Statuses), `core` then does not start.

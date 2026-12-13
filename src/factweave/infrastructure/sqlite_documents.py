@@ -19,10 +19,14 @@ from factweave.domain.documents import (
     Fragment,
     FragmentFilter,
     FragmentLocation,
+    FragmentQuery,
     ImportDurations,
+    SearchHit,
+    SearchPage,
     StoredFragment,
 )
 from factweave.domain.projects import ProjectName
+from factweave.infrastructure.fragment_search import MATCH_END, MATCH_START, fts5_query, snippet
 
 DATABASE_FILE = "db.sqlite"
 
@@ -100,6 +104,30 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE document ADD COLUMN waited_seconds INTEGER",
         "ALTER TABLE document ADD COLUMN converted_seconds INTEGER",
     ),
+    (
+        # Full-text index of the fragments (spec: Searching fragments). External
+        # content: the text stays in fragment only; triggers keep the index in step.
+        # remove_diacritics 2: "delai" finds "délai"; case is ignored.
+        """
+        CREATE VIRTUAL TABLE fragment_fts USING fts5 (
+            text, headings, content='fragment', content_rowid='id',
+            tokenize='unicode61 remove_diacritics 2'
+        )
+        """,
+        """
+        CREATE TRIGGER fragment_fts_insert AFTER INSERT ON fragment BEGIN
+            INSERT INTO fragment_fts (rowid, text, headings)
+            VALUES (new.id, new.text, new.headings);
+        END
+        """,
+        """
+        CREATE TRIGGER fragment_fts_delete AFTER DELETE ON fragment BEGIN
+            INSERT INTO fragment_fts (fragment_fts, rowid, text, headings)
+            VALUES ('delete', old.id, old.text, old.headings);
+        END
+        """,
+        "INSERT INTO fragment_fts (fragment_fts) VALUES ('rebuild')",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -122,6 +150,20 @@ def _document(row: tuple[Any, ...]) -> Document:
         fragment_count=row[7],
         page_count=row[8],
         durations=None if row[5] is None or row[6] is None else ImportDurations(row[5], row[6]),
+    )
+
+
+def _stored_fragment(row: tuple[Any, ...]) -> StoredFragment:
+    """A fragment from the columns id, position, text, headings, pages, item_refs."""
+    return StoredFragment(
+        id=row[0],
+        fragment=Fragment(
+            position=row[1],
+            text=row[2],
+            headings=tuple(json.loads(row[3])),
+            pages=tuple(json.loads(row[4])),
+            item_refs=tuple(json.loads(row[5])),
+        ),
     )
 
 
@@ -283,19 +325,7 @@ class SqliteDocumentStore:
                 """,
                 [document_id, *parameters, limit, offset],
             ).fetchall()
-        return [
-            StoredFragment(
-                id=row[0],
-                fragment=Fragment(
-                    position=row[1],
-                    text=row[2],
-                    headings=tuple(json.loads(row[3])),
-                    pages=tuple(json.loads(row[4])),
-                    item_refs=tuple(json.loads(row[5])),
-                ),
-            )
-            for row in rows
-        ]
+        return [_stored_fragment(row) for row in rows]
 
     def fragment_locations(
         self, project: ProjectName, document_id: int
@@ -314,6 +344,62 @@ class SqliteDocumentStore:
             FragmentLocation(row[0], tuple(json.loads(row[1])), tuple(json.loads(row[2])))
             for row in rows
         ]
+
+    def search(self, project: ProjectName, query: FragmentQuery) -> SearchPage:
+        if not self._path(project).exists():
+            return SearchPage([], 0, None)
+        where = "fragment_fts MATCH ?"
+        parameters: list[object] = [fts5_query(query.terms)]
+        if query.document_id is not None:
+            where += " AND f.document_id = ?"
+            parameters.append(query.document_id)
+        tables = "fragment_fts JOIN fragment f ON f.id = fragment_fts.rowid"
+        with self._connect(project) as connection:
+            total = int(
+                connection.execute(
+                    f"SELECT COUNT(*) FROM {tables} WHERE {where}", parameters
+                ).fetchone()[0]
+            )
+            rows = connection.execute(
+                f"""
+                SELECT f.id, f.document_id, d.file_name, f.position, f.headings, f.pages,
+                    highlight(fragment_fts, 0, ?, ?)
+                FROM {tables} JOIN document d ON d.id = f.document_id
+                WHERE {where}
+                ORDER BY bm25(fragment_fts, 1.0, 2.0), f.document_id, f.position
+                LIMIT ? OFFSET ?
+                """,
+                [MATCH_START, MATCH_END, *parameters, query.limit, query.offset],
+            ).fetchall()
+        hits = [
+            SearchHit(
+                fragment_id=row[0],
+                document_id=row[1],
+                file_name=DocumentFileName(row[2]),
+                position=row[3],
+                headings=tuple(json.loads(row[4])),
+                pages=tuple(json.loads(row[5])),
+                snippet=snippet(row[6]),
+            )
+            for row in rows
+        ]
+        next_offset = query.offset + len(hits)
+        return SearchPage(hits, total, next_offset if hits and next_offset < total else None)
+
+    def fragments_by_id(
+        self, project: ProjectName, fragment_ids: Sequence[int]
+    ) -> builtins.list[StoredFragment]:
+        if not self._path(project).exists() or not fragment_ids:
+            return []
+        with self._connect(project) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT f.id, f.position, f.text, f.headings, f.pages, f.item_refs
+                FROM fragment f WHERE f.id IN ({", ".join("?" * len(fragment_ids))})
+                """,
+                list(fragment_ids),
+            ).fetchall()
+        return [_stored_fragment(row) for row in rows]
 
     def complete(
         self,

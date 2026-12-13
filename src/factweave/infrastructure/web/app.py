@@ -12,6 +12,7 @@ from factweave.infrastructure.web.document_page import DocumentPage
 from factweave.infrastructure.web.facts_page import FactsPage
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
+from factweave.infrastructure.web.theme import apply_theme
 
 
 class Shell:
@@ -30,8 +31,18 @@ class Shell:
         self._facts_page = facts_page
 
     def render(self) -> None:
-        with ui.header():
-            ui.link("factweave", "/").classes("text-white text-xl no-underline")
+        apply_theme()
+        with (
+            ui.header().classes(
+                "bg-slate-900 text-white border-b border-slate-800 "
+                "px-6 py-3 shadow-none items-center"
+            ),
+            ui.row().classes("w-full max-w-screen-2xl mx-auto items-center gap-2.5"),
+        ):
+            ui.icon("hub", size="sm").classes("text-indigo-400")
+            ui.link("factweave", "/").classes(
+                "text-white text-lg font-semibold tracking-tight no-underline"
+            )
         ui.sub_pages(
             {
                 "/": self._home_page.render,

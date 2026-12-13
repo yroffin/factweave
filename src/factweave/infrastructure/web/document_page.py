@@ -29,6 +29,7 @@ from factweave.domain.documents import (
 )
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration
+from factweave.infrastructure.web.theme import back_link, card, page_column, status_pill
 
 ALL_FRAGMENTS = "All fragments"
 RENDERED = "Rendered"
@@ -63,7 +64,7 @@ def markdown_source(text: str) -> str:
     return "\n".join(lines)
 
 
-SELECTED = "bg-primary text-white"
+SELECTED = "bg-indigo-50 text-indigo-700 font-medium"
 _READ_ONLY_TREE = {"readOnly": True, "mode": "tree", "mainMenuBar": False}
 
 
@@ -104,49 +105,68 @@ class DocumentPage:
 
     def render(self, name: str, document_id: str, fragment: str = "") -> None:
         """`fragment` (query parameter): id of a fragment to show first, highlighted."""
-        with ui.column().classes("w-full max-w-6xl mx-auto"):
-            ui.link(f"← {name}", f"/projects/{name}").mark("back")
+        with page_column("max-w-screen-xl"):
+            back_link(f"← {name}", f"/projects/{name}")
             try:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
-                ui.label(str(error)).mark("not-found")
+                with card("w-full p-6"):
+                    ui.label(str(error)).classes("text-negative").mark("not-found")
                 return
             if not document_id.isdigit():
-                ui.label(f"Document {document_id} not found").mark("not-found")
+                with card("w-full p-6"):
+                    ui.label(f"Document {document_id} not found").classes("text-negative").mark(
+                        "not-found"
+                    )
                 return
             try:
                 document = self._use_cases.get_document.execute(project, int(document_id))
             except DocumentNotFoundError as error:
-                ui.label(str(error)).mark("not-found")
+                with card("w-full p-6"):
+                    ui.label(str(error)).classes("text-negative").mark("not-found")
                 return
             self._header(project, document)
             if document.status is not DocumentStatus.IMPORTED:
-                ui.label(document.status.value).mark(f"status-{document.status.value}")
-                if document.error:
-                    ui.label(document.error).classes("text-negative").mark("document-error")
+                with card("w-full p-5 gap-2"):
+                    status_pill(document.status.value, f"status-{document.status.value}")
+                    if document.error:
+                        ui.label(document.error).classes("text-sm text-negative").mark(
+                            "document-error"
+                        )
                 return
             target = int(fragment) if fragment.isdigit() else None
             self._body(project, document, target)
 
     def _header(self, project: ProjectName, document: Document) -> None:
-        ui.label(str(document.file_name)).classes("text-2xl").mark("file-name")
-        facts = f"{document.fragment_count} fragments"
-        if document.page_count:
-            facts += f" · {document.page_count} pages"
-        if document.durations is not None:
-            facts += f" · converted in {format_duration(document.durations.converted_seconds)}"
-            if document.durations.waited_seconds >= 1:
-                facts += f", waited {format_duration(document.durations.waited_seconds)}"
-        ui.label(facts).mark("document-facts")
-        if document.status is not DocumentStatus.IMPORTED:
-            return
-        with ui.row():
-            ui.button(
-                "View docling JSON", on_click=lambda: self._view_json(project, document)
-            ).props("outline").mark("view-json")
-            ui.button(
-                "Download docling JSON", on_click=lambda: self._download_json(project, document)
-            ).props("outline").mark("download-json")
+        with ui.row().classes("w-full items-start justify-between gap-4 flex-wrap"):
+            with ui.column().classes("gap-1"):
+                ui.label(str(document.file_name)).classes(
+                    "text-2xl font-semibold tracking-tight text-slate-900"
+                ).mark("file-name")
+                facts = f"{document.fragment_count} fragments"
+                if document.page_count:
+                    facts += f" · {document.page_count} pages"
+                if document.durations is not None:
+                    facts += (
+                        f" · converted in {format_duration(document.durations.converted_seconds)}"
+                    )
+                    if document.durations.waited_seconds >= 1:
+                        facts += f", waited {format_duration(document.durations.waited_seconds)}"
+                ui.label(facts).classes("text-sm text-slate-500 tabular-nums").mark(
+                    "document-facts"
+                )
+            if document.status is DocumentStatus.IMPORTED:
+                with ui.row().classes("items-center gap-2"):
+                    ui.button(
+                        "View docling JSON",
+                        icon="data_object",
+                        on_click=lambda: self._view_json(project, document),
+                    ).props("outline no-caps size=sm").mark("view-json")
+                    ui.button(
+                        "Download docling JSON",
+                        icon="download",
+                        on_click=lambda: self._download_json(project, document),
+                    ).props("outline no-caps size=sm").mark("download-json")
 
     async def _download_json(self, project: ProjectName, document: Document) -> None:
         try:
@@ -187,22 +207,47 @@ class DocumentPage:
             if target is None
             else self._use_cases.locate_fragment.execute(project, document.id, target)
         )
-        with ui.row().classes("w-full no-wrap items-start gap-6"):
-            outline_column = ui.column().classes("w-1/3 gap-0").mark("outline")
-            with ui.column().classes("w-2/3"):
-                page_input = (
-                    ui.number("Page", min=1, max=document.page_count, format="%d")
-                    .props("clearable dense")
-                    .mark("page-filter")
+        with ui.row().classes("w-full no-wrap items-start gap-5"):
+            with card("w-1/3 sticky top-4 p-3 max-h-[85vh] overflow-y-auto gap-2"):
+                ui.label("Outline").classes(
+                    "text-xs font-semibold uppercase tracking-wider text-slate-400 px-2"
                 )
-                page_input.set_visibility(document.page_count > 0)
-                text_mode = ui.toggle([RENDERED, SOURCE], value=RENDERED).props("dense")
-                text_mode.mark("text-mode")
-                with ui.row().classes("items-center"):
-                    previous_button = ui.button("Previous").props("flat").mark("previous")
-                    counter = ui.label().mark("counter")
-                    next_button = ui.button("Next").props("flat").mark("next")
-                fragment_column = ui.column().classes("w-full").mark("fragments")
+                outline_column = ui.column().classes("w-full gap-0.5").mark("outline")
+            with ui.column().classes("w-2/3 gap-4 min-w-0"):
+                with (
+                    card("w-full p-3"),
+                    ui.row().classes("w-full items-center justify-between gap-3 flex-wrap"),
+                ):
+                    with ui.row().classes("items-center gap-3"):
+                        page_input = (
+                            ui.number("Page", min=1, max=document.page_count, format="%d")
+                            .props("clearable dense outlined")
+                            .classes("w-28")
+                            .mark("page-filter")
+                        )
+                        page_input.set_visibility(document.page_count > 0)
+                        text_mode = (
+                            ui.toggle([RENDERED, SOURCE], value=RENDERED)
+                            .props("dense unelevated no-caps")
+                            .mark("text-mode")
+                        )
+                    with ui.row().classes("items-center gap-1"):
+                        previous_button = (
+                            ui.button("Previous", icon="chevron_left")
+                            .props("flat dense no-caps")
+                            .mark("previous")
+                        )
+                        counter = (
+                            ui.label()
+                            .classes("text-sm text-slate-600 tabular-nums px-2")
+                            .mark("counter")
+                        )
+                        next_button = (
+                            ui.button("Next", icon="chevron_right")
+                            .props("flat dense no-caps")
+                            .mark("next")
+                        )
+                fragment_column = ui.column().classes("w-full gap-3").mark("fragments")
 
         def show() -> None:
             page = self._use_cases.read_fragments.execute(
@@ -268,7 +313,9 @@ class DocumentPage:
 
         def entry_button(text: str, indent: int) -> ui.button:
             button = ui.button(text).props("flat no-caps dense align=left")
-            return button.classes("w-full").style(f"padding-left: {indent}rem")
+            return button.classes("w-full rounded-lg text-sm text-slate-700").style(
+                f"padding-left: {0.5 + indent * 0.75}rem"
+            )
 
         with outline_column:
             all_entry = entry_button(ALL_FRAGMENTS, 0).classes(SELECTED).mark("outline-all")
@@ -292,31 +339,41 @@ class DocumentPage:
         rendered: bool,
         target: bool = False,
     ) -> None:
-        card = (
-            ui.card().classes("w-full").mark("fragment fragment-target" if target else "fragment")
+        card_element = card("w-full p-4 gap-2.5").mark(
+            "fragment fragment-target" if target else "fragment"
         )
         if target:
-            card.classes("ring-2 ring-primary")
-        with card:
-            with ui.row().classes("items-baseline gap-3 text-sm text-grey-8"):
-                ui.label(f"#{fragment.id}").classes("font-mono").mark("fragment-id")
+            card_element.classes("ring-2 ring-indigo-500 bg-indigo-50/30")
+        with card_element:
+            with ui.row().classes("items-center gap-2.5 text-xs text-slate-500 flex-wrap"):
+                ui.label(f"#{fragment.id}").classes(
+                    "font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700"
+                ).mark("fragment-id")
                 if fragment.headings:
-                    ui.label(" > ".join(fragment.headings)).mark("fragment-headings")
+                    ui.label(" > ".join(fragment.headings)).classes(
+                        "font-medium text-slate-600"
+                    ).mark("fragment-headings")
                 if fragment.pages:
                     pages = ", ".join(str(page) for page in fragment.pages)
-                    ui.label(f"p. {pages}").mark("fragment-pages")
+                    ui.label(f"p. {pages}").classes("tabular-nums").mark("fragment-pages")
                 if fragment.truncated:
                     ui.badge("truncated", color="warning").mark("truncated")
             if rendered:
                 # sanitize=True: HTML found in a document is never run in the browser
                 ui.markdown(
                     markdown_source(fragment.text), extras=MARKDOWN_EXTRAS, sanitize=True
-                ).classes("w-full").mark("fragment-markdown")
+                ).classes("w-full text-slate-800 leading-relaxed").mark("fragment-markdown")
             else:
-                ui.label(fragment.text).classes("whitespace-pre-wrap font-mono text-sm").mark(
-                    "fragment-text"
-                )
-            panel = ui.expansion("Docling items").classes("w-full").mark("docling-items")
+                ui.label(fragment.text).classes(
+                    "whitespace-pre-wrap font-mono text-sm text-slate-800 bg-slate-50 p-3 "
+                    "rounded-lg border border-slate-200"
+                ).mark("fragment-text")
+            panel = (
+                ui.expansion("Docling items")
+                .props("dense")
+                .classes("w-full bg-slate-50 rounded-lg border border-slate-200 text-slate-600")
+                .mark("docling-items")
+            )
             loaded = False
 
             async def load() -> None:

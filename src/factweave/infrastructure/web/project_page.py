@@ -30,6 +30,7 @@ from factweave.domain.documents import (
 )
 from factweave.domain.projects import ProjectImportingError, ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration, format_progress
+from factweave.infrastructure.web.theme import back_link, card, page_column, status_pill
 
 NO_DOCUMENT_MESSAGE = "No document yet."
 REFRESH_SECONDS = 1.0
@@ -74,21 +75,39 @@ class ProjectPage:
         self._max_upload_mb = max_upload_mb
 
     def render(self, name: str) -> None:
-        with ui.column().classes("w-full max-w-3xl mx-auto") as page:
-            ui.link("← Projects", "/").mark("back")
+        with page_column("max-w-4xl") as page:
+            back_link("← Projects", "/")
             try:
                 project = self._open_project.execute(name)
             except ProjectNotFoundError as error:
-                ui.label(str(error)).mark("not-found")
+                with card("w-full p-6"):
+                    ui.label(str(error)).classes("text-negative").mark("not-found")
                 return
-            with ui.row().classes("w-full items-center justify-between"):
-                ui.label(str(project)).classes("text-2xl")
-                ui.space()
-                ui.link("Facts", f"/projects/{project}/facts").mark("facts-link")
-                ui.button(
-                    "Delete project", on_click=lambda: self._confirm_project_deletion(page, project)
-                ).props("flat color=negative").mark("delete-project")
-            documents = ui.column().classes("w-full").mark("document-list")
+            with ui.row().classes("w-full items-center justify-between gap-4"):
+                ui.label(str(project)).classes(
+                    "text-2xl font-semibold tracking-tight text-slate-900"
+                )
+                with ui.row().classes("items-center gap-2"):
+                    ui.link("Facts", f"/projects/{project}/facts").classes(
+                        "inline-flex items-center px-4 py-2 rounded-lg bg-indigo-600 text-white "
+                        "text-sm font-medium hover:bg-indigo-700 no-underline transition-colors"
+                    ).mark("facts-link")
+                    ui.button(
+                        "Delete project",
+                        icon="delete_outline",
+                        on_click=lambda: self._confirm_project_deletion(page, project),
+                    ).props("outline no-caps color=negative").mark("delete-project")
+            with card("w-full p-0 overflow-hidden"):
+                with ui.row().classes(
+                    "w-full items-center justify-between px-4 py-3 bg-slate-50 border-b "
+                    "border-slate-100"
+                ):
+                    ui.label("Documents").classes("text-sm font-semibold text-slate-700")
+                documents = (
+                    ui.column()
+                    .classes("w-full gap-0 divide-y divide-slate-100")
+                    .mark("document-list")
+                )
             last_snapshot: _DocumentsSnapshot = ()
 
             def refresh_if_changed() -> None:
@@ -140,37 +159,44 @@ class ProjectPage:
             last_snapshot = self._fill_documents(
                 project, documents, reimport, delete, self._rows(project)
             )
-            error_label = ui.label().classes("text-negative").mark("upload-error")
+            with card("w-full p-5 gap-3"):
+                ui.label("Upload document").classes("text-sm font-semibold text-slate-700")
+                error_label = ui.label().classes("text-sm text-negative").mark("upload-error")
 
-            async def on_upload(event: events.UploadEventArguments) -> None:
-                error_label.text = ""
-                content = await event.file.read()
-                try:
-                    document = await run.io_bound(
-                        self._upload_document.execute, project, event.file.name, content
+                async def on_upload(event: events.UploadEventArguments) -> None:
+                    error_label.text = ""
+                    content = await event.file.read()
+                    try:
+                        document = await run.io_bound(
+                            self._upload_document.execute, project, event.file.name, content
+                        )
+                    except (
+                        DocumentAlreadyExistsError,
+                        FileTooLargeError,
+                        InvalidDocumentNameError,
+                        ProjectNotFoundError,
+                    ) as error:
+                        error_label.text = str(error)
+                        return
+                    finally:
+                        upload.reset()
+                    start_import(document)
+
+                def on_rejected() -> None:
+                    error_label.text = str(FileTooLargeError(self._max_upload_mb))
+
+                upload = (
+                    ui.upload(
+                        label="Add a document",
+                        auto_upload=True,
+                        max_file_size=self._max_upload_mb * 1024 * 1024,
+                        on_upload=on_upload,
+                        on_rejected=on_rejected,
                     )
-                except (
-                    DocumentAlreadyExistsError,
-                    FileTooLargeError,
-                    InvalidDocumentNameError,
-                    ProjectNotFoundError,
-                ) as error:
-                    error_label.text = str(error)
-                    return
-                finally:
-                    upload.reset()
-                start_import(document)
-
-            def on_rejected() -> None:
-                error_label.text = str(FileTooLargeError(self._max_upload_mb))
-
-            upload = ui.upload(
-                label="Add a document",
-                auto_upload=True,
-                max_file_size=self._max_upload_mb * 1024 * 1024,
-                on_upload=on_upload,
-                on_rejected=on_rejected,
-            ).mark("upload")
+                    .props("flat bordered")
+                    .classes("w-full")
+                    .mark("upload")
+                )
             ui.timer(REFRESH_SECONDS, refresh_if_changed)
 
     def _rows(self, project: ProjectName) -> _DocumentsSnapshot:
@@ -195,49 +221,84 @@ class ProjectPage:
         container.clear()
         with container:
             if not rows:
-                ui.label(NO_DOCUMENT_MESSAGE)
+                with ui.row().classes(
+                    "w-full items-center justify-center p-8 gap-2 text-slate-500"
+                ):
+                    ui.icon("description", size="sm").classes("text-slate-300")
+                    ui.label(NO_DOCUMENT_MESSAGE).classes("text-sm")
             for row in rows:
                 document = row.document
-                with ui.row().classes("items-baseline gap-4").mark("document"):
-                    if document.status is DocumentStatus.IMPORTED:
-                        ui.link(
-                            str(document.file_name), f"/projects/{project}/documents/{document.id}"
-                        ).classes("font-medium").mark("document-link")
-                    else:
-                        ui.label(str(document.file_name)).classes("font-medium")
-                    ui.label(document.status.value).mark(f"status-{document.status.value}")
-                    if row.stage is not None:
-                        ui.label(row.stage).classes("text-grey-7").mark("import-stage")
-                    if document.status is DocumentStatus.IMPORTED:
-                        facts = f"{document.fragment_count} fragments"
-                        if document.durations is not None:
-                            facts += f" · {format_duration(document.durations.converted_seconds)}"
-                        ui.label(facts).mark("fragment-count")
-                    if document.error:
-                        ui.label(document.error).classes("text-negative").mark("document-error")
+                with (
+                    ui.row()
+                    .classes(
+                        "w-full items-center justify-between px-4 py-3 gap-3 hover:bg-slate-50"
+                    )
+                    .mark("document")
+                ):
+                    with ui.row().classes("items-center gap-3 min-w-0 grow flex-wrap"):
+                        ui.icon("description", size="sm").classes("text-slate-400 shrink-0")
+                        if document.status is DocumentStatus.IMPORTED:
+                            ui.link(
+                                str(document.file_name),
+                                f"/projects/{project}/documents/{document.id}",
+                            ).classes(
+                                "font-medium text-slate-900 hover:text-indigo-600 no-underline"
+                            ).mark("document-link")
+                        else:
+                            ui.label(str(document.file_name)).classes("font-medium text-slate-900")
+                        status_pill(document.status.value, f"status-{document.status.value}")
+                        if row.stage is not None:
+                            ui.label(row.stage).classes("text-xs text-slate-500").mark(
+                                "import-stage"
+                            )
+                        if document.status is DocumentStatus.IMPORTED:
+                            facts = f"{document.fragment_count} fragments"
+                            if document.durations is not None:
+                                facts += (
+                                    f" · {format_duration(document.durations.converted_seconds)}"
+                                )
+                            ui.label(facts).classes("text-xs text-slate-500 tabular-nums").mark(
+                                "fragment-count"
+                            )
+                        if document.error:
+                            ui.label(document.error).classes("text-xs text-negative").mark(
+                                "document-error"
+                            )
                     if document.status is not DocumentStatus.IMPORTING:
-                        ui.button("Re-import", on_click=partial(reimport, document.id)).props(
-                            "flat dense"
-                        ).mark("reimport")
-                        ui.button("Delete", on_click=partial(delete, document)).props(
-                            "flat dense color=negative"
-                        ).mark("delete")
+                        with ui.row().classes("items-center gap-1 shrink-0"):
+                            ui.button(
+                                "Re-import",
+                                icon="refresh",
+                                on_click=partial(reimport, document.id),
+                            ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
+                                "reimport"
+                            )
+                            ui.button(
+                                "Delete",
+                                icon="delete_outline",
+                                on_click=partial(delete, document),
+                            ).props("flat dense no-caps size=sm color=negative").mark("delete")
         return rows
 
     async def _confirm_project_deletion(self, page: ui.column, project: ProjectName) -> None:
-        with page, ui.dialog() as dialog, ui.card():
-            ui.label(f"Delete project {project}?").classes("text-lg")
+        with page, ui.dialog() as dialog, card("p-5 gap-3 min-w-80"):
+            ui.label(f"Delete project {project}?").classes("text-lg font-semibold text-slate-900")
             ui.label(
                 "Its documents, fragments and files are deleted for good. "
                 "Type the project name to confirm."
+            ).classes("text-sm text-slate-600")
+            typed = (
+                ui.input("Project name")
+                .props("outlined dense")
+                .classes("w-full")
+                .mark("confirm-name")
             )
-            typed = ui.input("Project name").mark("confirm-name")
-            with ui.row():
-                ui.button("Cancel", on_click=lambda: dialog.submit(False)).props("flat").mark(
-                    "cancel-delete"
-                )
+            with ui.row().classes("w-full justify-end gap-2 pt-2"):
+                ui.button("Cancel", on_click=lambda: dialog.submit(False)).props(
+                    "flat no-caps"
+                ).mark("cancel-delete")
                 ui.button("Delete", on_click=lambda: dialog.submit(True)).props(
-                    "color=negative"
+                    "unelevated no-caps color=negative"
                 ).mark("confirm-delete").bind_enabled_from(
                     typed, "value", backward=lambda value: value == str(project)
                 )
@@ -256,16 +317,16 @@ class ProjectPage:
 
 async def _confirm(page: ui.column, title: str, text: str) -> bool:
     """A Cancel / Delete dialog; True when Delete is pressed."""
-    with page, ui.dialog() as dialog, ui.card():
-        ui.label(title).classes("text-lg").mark("confirm-title")
-        ui.label(text)
-        with ui.row():
-            ui.button("Cancel", on_click=lambda: dialog.submit(False)).props("flat").mark(
+    with page, ui.dialog() as dialog, card("p-5 gap-3 min-w-80"):
+        ui.label(title).classes("text-lg font-semibold text-slate-900").mark("confirm-title")
+        ui.label(text).classes("text-sm text-slate-600")
+        with ui.row().classes("w-full justify-end gap-2 pt-2"):
+            ui.button("Cancel", on_click=lambda: dialog.submit(False)).props("flat no-caps").mark(
                 "cancel-delete"
             )
-            ui.button("Delete", on_click=lambda: dialog.submit(True)).props("color=negative").mark(
-                "confirm-delete"
-            )
+            ui.button("Delete", on_click=lambda: dialog.submit(True)).props(
+                "unelevated no-caps color=negative"
+            ).mark("confirm-delete")
     confirmed = await dialog
     dialog.delete()
     return confirmed is True

@@ -47,6 +47,7 @@ from factweave.domain.review import (
     ReviewNotAllowedError,
 )
 from factweave.domain.validation import RawValue
+from factweave.infrastructure.web.theme import back_link, card, page_column
 
 ENTITIES_PER_PAGE = 20
 POLL_SECONDS = 5.0
@@ -54,8 +55,8 @@ ALL_TYPES = "All types"
 NO_FACT_MESSAGE = "No fact yet."
 NO_MATCH_MESSAGE = "No entity matches the filters."
 NEW_FACTS_MESSAGE = "An MCP run wrote new facts since the page was opened."
-SELECTED = "bg-primary text-white"
-SELECTED_FACT = "ring-2 ring-primary"
+SELECTED = "bg-indigo-50 text-indigo-700 font-medium"
+SELECTED_FACT = "ring-2 ring-indigo-500 bg-indigo-50/40"
 _STATUS_COLORS = {
     FactStatus.PROPOSED: "grey",
     FactStatus.VALIDATED: "positive",
@@ -163,14 +164,17 @@ class FactsPage:
         self._use_cases = use_cases
 
     def render(self, name: str) -> None:
-        with ui.column().classes("w-full max-w-screen-2xl mx-auto") as page:
-            ui.link(f"← {name}", f"/projects/{name}").mark("back")
+        with page_column("max-w-screen-2xl") as page:
+            back_link(f"← {name}", f"/projects/{name}")
             try:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
-                ui.label(str(error)).mark("not-found")
+                with card("w-full p-6"):
+                    ui.label(str(error)).classes("text-negative").mark("not-found")
                 return
-            ui.label(f"Facts of {project}").classes("text-2xl")
+            ui.label(f"Facts of {project}").classes(
+                "text-2xl font-semibold tracking-tight text-slate-900"
+            )
             self._body(page, project)
 
     def _body(self, page: ui.column, project: ProjectName) -> None:
@@ -180,55 +184,96 @@ class FactsPage:
         overview_now = overview
         view.seen_run_id = overview.latest_run_id
 
-        with ui.row().classes("w-full items-center bg-amber-2 p-2 rounded") as banner:
-            ui.label(NEW_FACTS_MESSAGE).mark("new-facts-message")
-            refresh_button = ui.button("Refresh").props("flat dense").mark("refresh")
+        with ui.row().classes(
+            "w-full items-center justify-between bg-amber-50 border border-amber-200 "
+            "text-amber-900 px-4 py-2.5 rounded-xl"
+        ) as banner:
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("notifications_active", size="sm").classes("text-amber-600")
+                ui.label(NEW_FACTS_MESSAGE).classes("text-sm font-medium").mark("new-facts-message")
+            refresh_button = (
+                ui.button("Refresh", icon="refresh")
+                .props("unelevated dense no-caps color=warning size=sm")
+                .mark("refresh")
+            )
         banner.mark("new-facts-banner").set_visibility(False)
 
-        with ui.row().classes("w-full no-wrap items-start gap-4"):
-            types_column = ui.column().classes("w-1/6 gap-0").mark("types")
-            with ui.column().classes("grow min-w-0"):
-                with ui.row().classes("w-full items-end gap-2"):
-                    status_select = (
-                        ui.select(
-                            {"": "All statuses", **{s.value: s.value for s in FactStatus}},
-                            label="Status",
-                            value="",
+        with ui.row().classes("w-full no-wrap items-start gap-5"):
+            with card("w-60 shrink-0 sticky top-4 p-3 gap-2"):
+                ui.label("Entity types").classes(
+                    "text-xs font-semibold uppercase tracking-wider text-slate-400 px-2"
+                )
+                types_column = ui.column().classes("w-full gap-0.5").mark("types")
+            with ui.column().classes("grow min-w-0 gap-4"):
+                with card("w-full p-3.5 gap-3"):
+                    with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
+                        status_select = (
+                            ui.select(
+                                {"": "All statuses", **{s.value: s.value for s in FactStatus}},
+                                label="Status",
+                                value="",
+                            )
+                            .props("outlined dense")
+                            .classes("w-36")
+                            .mark("status-filter")
                         )
-                        .classes("w-36")
-                        .mark("status-filter")
-                    )
-                    run_select = (
-                        ui.select({0: "All runs"}, label="Run", value=0)
-                        .classes("w-56")
-                        .mark("run-filter")
-                    )
-                    documents = {
-                        d.id: str(d.file_name)
-                        for d in use_cases.list_documents.execute(project)
-                        if d.status is DocumentStatus.IMPORTED
-                    }
-                    document_select = (
-                        ui.select({0: "All documents", **documents}, label="Document", value=0)
-                        .classes("w-56")
-                        .mark("document-filter")
-                    )
-                    conflict_box = ui.checkbox("Conflicts only").mark("conflict-filter")
-                    text_input = (
-                        ui.input("Search labels and values")
-                        .props("clearable dense debounce=300")
-                        .classes("w-56")
-                        .mark("text-filter")
-                    )
-                with ui.row().classes("items-center"):
-                    previous_button = ui.button("Previous").props("flat").mark("previous")
-                    counter = ui.label().mark("counter")
-                    next_button = ui.button("Next").props("flat").mark("next")
-                    ui.label("Keys: j / k next / previous fact, v validate, r reject").classes(
-                        "text-sm text-grey-7"
-                    )
-                cards = ui.column().classes("w-full").mark("entities")
-            source_panel = ui.column().classes("w-1/3 sticky top-0").mark("source-panel")
+                        run_select = (
+                            ui.select({0: "All runs"}, label="Run", value=0)
+                            .props("outlined dense")
+                            .classes("w-56")
+                            .mark("run-filter")
+                        )
+                        documents = {
+                            d.id: str(d.file_name)
+                            for d in use_cases.list_documents.execute(project)
+                            if d.status is DocumentStatus.IMPORTED
+                        }
+                        document_select = (
+                            ui.select({0: "All documents", **documents}, label="Document", value=0)
+                            .props("outlined dense")
+                            .classes("w-56")
+                            .mark("document-filter")
+                        )
+                        conflict_box = (
+                            ui.checkbox("Conflicts only").props("dense").mark("conflict-filter")
+                        )
+                        text_input = (
+                            ui.input("Search labels and values")
+                            .props("outlined clearable dense debounce=300")
+                            .classes("grow min-w-48")
+                            .mark("text-filter")
+                        )
+                    with ui.row().classes(
+                        "w-full items-center justify-between border-t border-slate-100 "
+                        "pt-2.5 flex-wrap gap-2"
+                    ):
+                        with ui.row().classes("items-center gap-1"):
+                            previous_button = (
+                                ui.button("Previous", icon="chevron_left")
+                                .props("flat dense no-caps")
+                                .mark("previous")
+                            )
+                            counter = (
+                                ui.label()
+                                .classes("text-sm text-slate-600 tabular-nums px-2")
+                                .mark("counter")
+                            )
+                            next_button = (
+                                ui.button("Next", icon="chevron_right")
+                                .props("flat dense no-caps")
+                                .mark("next")
+                            )
+                        with ui.row().classes("items-center gap-3 text-xs text-slate-500"):
+                            for key, hint in (
+                                ("j / k", "next / prev"),
+                                ("v", "validate"),
+                                ("r", "reject"),
+                            ):
+                                with ui.row().classes("items-center gap-1"):
+                                    ui.label(key).classes("fw-kbd")
+                                    ui.label(hint)
+                cards = ui.column().classes("w-full gap-4").mark("entities")
+            source_panel = ui.column().classes("w-96 shrink-0 sticky top-4").mark("source-panel")
             source_panel.set_visibility(False)
 
         def fill_runs(current: FactsOverview) -> None:
@@ -245,7 +290,9 @@ class FactsPage:
 
             def entry(text: str, entity_type: str | None) -> ui.button:
                 button = ui.button(text, on_click=partial(choose_type, entity_type))
-                button.props("flat no-caps dense align=left").classes("w-full")
+                button.props("flat no-caps dense align=left").classes(
+                    "w-full rounded-lg text-sm text-slate-700 px-2 tabular-nums"
+                )
                 if view.entity_type == entity_type:
                     button.classes(SELECTED)
                 return button
@@ -258,7 +305,9 @@ class FactsPage:
                         f"{counts.rejected}",
                         counts.entity_type,
                     ).mark("type-entry")
-                ui.label("proposed / validated / rejected").classes("text-xs text-grey-7")
+                ui.label("proposed / validated / rejected").classes(
+                    "text-xs text-slate-400 px-2 pt-2 border-t border-slate-100 mt-1"
+                )
 
         def show() -> None:
             listed = use_cases.list_facts.execute(
@@ -280,7 +329,9 @@ class FactsPage:
                         if overview_now.latest_run_id is None
                         else (NO_MATCH_MESSAGE)
                     )
-                    ui.label(message).mark("no-entity")
+                    with card("w-full p-10 items-center text-center gap-2"):
+                        ui.icon("fact_check", size="lg").classes("text-slate-300")
+                        ui.label(message).classes("text-sm text-slate-500").mark("no-entity")
                 for item in listed.entities:
                     self._card(item, actions)
                     for group in item.attributes:
@@ -348,15 +399,20 @@ class FactsPage:
 
         async def ask_note(title: str) -> str | None:
             """The note typed in a Reject dialog; None when cancelled."""
-            with page, ui.dialog() as dialog, ui.card():
-                ui.label(title).classes("text-lg").mark("reject-title")
-                note = ui.input("Note (optional)").classes("w-80").mark("reject-note")
-                with ui.row():
-                    ui.button("Cancel", on_click=lambda: dialog.submit(None)).props("flat").mark(
-                        "cancel-reject"
-                    )
+            with page, ui.dialog() as dialog, card("p-5 gap-3 min-w-80"):
+                ui.label(title).classes("text-lg font-semibold text-slate-900").mark("reject-title")
+                note = (
+                    ui.input("Note (optional)")
+                    .props("outlined dense")
+                    .classes("w-full")
+                    .mark("reject-note")
+                )
+                with ui.row().classes("w-full justify-end gap-2 pt-2"):
+                    ui.button("Cancel", on_click=lambda: dialog.submit(None)).props(
+                        "flat no-caps"
+                    ).mark("cancel-reject")
                     ui.button("Reject", on_click=lambda: dialog.submit(note.value or "")).props(
-                        "color=negative"
+                        "unelevated no-caps color=negative"
                     ).mark("confirm-reject")
             result = await dialog
             dialog.delete()
@@ -405,29 +461,47 @@ class FactsPage:
                 return
             [fragment] = selection.fragments
             source_panel.clear()
-            with source_panel, ui.card().classes("w-full"):
-                with ui.row().classes("w-full items-center justify-between"):
-                    ui.label(fact.document_name).classes("text-lg").mark("source-document")
-                    ui.button("Close", on_click=lambda: source_panel.set_visibility(False)).props(
-                        "flat dense"
-                    ).mark("close-source")
-                with ui.row().classes("items-baseline gap-3 text-sm text-grey-8"):
-                    ui.label(f"#{fragment.id}").classes("font-mono").mark("source-fragment-id")
-                    if fragment.pages:
-                        pages = ", ".join(str(page) for page in fragment.pages)
-                        ui.label(f"p. {pages}").mark("source-pages")
-                    if fragment.headings:
-                        ui.label(" > ".join(fragment.headings)).mark("source-headings")
-                content, found = highlighted(fragment.text, fact.raw_text)
-                ui.html(content).classes("whitespace-pre-wrap text-sm").mark("source-text")
-                if fact.raw_text and not found:
-                    ui.label("Raw text not found in the fragment").classes(
-                        "text-sm text-warning"
-                    ).mark("raw-text-not-found")
-                ui.link(
-                    "Open in the document",
-                    f"/projects/{project}/documents/{fact.document_id}?fragment={fragment.id}",
-                ).mark("source-link")
+            with source_panel, card("w-full p-0 overflow-hidden"):
+                with ui.row().classes(
+                    "w-full items-center justify-between px-4 py-3 bg-slate-50 border-b "
+                    "border-slate-100"
+                ):
+                    ui.label(fact.document_name).classes(
+                        "text-base font-semibold text-slate-900"
+                    ).mark("source-document")
+                    ui.button(
+                        "Close", icon="close", on_click=lambda: source_panel.set_visibility(False)
+                    ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
+                        "close-source"
+                    )
+                with ui.column().classes("w-full p-4 gap-3"):
+                    with ui.row().classes("items-center gap-2 text-xs text-slate-500 flex-wrap"):
+                        ui.label(f"#{fragment.id}").classes(
+                            "font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700"
+                        ).mark("source-fragment-id")
+                        if fragment.pages:
+                            pages = ", ".join(str(page) for page in fragment.pages)
+                            ui.label(f"p. {pages}").classes("tabular-nums").mark("source-pages")
+                        if fragment.headings:
+                            ui.label(" > ".join(fragment.headings)).classes(
+                                "font-medium text-slate-600"
+                            ).mark("source-headings")
+                    content, found = highlighted(fragment.text, fact.raw_text)
+                    ui.html(content).classes(
+                        "fw-source whitespace-pre-wrap text-sm leading-relaxed text-slate-800 "
+                        "bg-slate-50 p-3 rounded-lg border border-slate-200 "
+                        "max-h-[60vh] overflow-y-auto"
+                    ).mark("source-text")
+                    if fact.raw_text and not found:
+                        ui.label("Raw text not found in the fragment").classes(
+                            "text-xs text-warning font-medium"
+                        ).mark("raw-text-not-found")
+                    ui.link(
+                        "Open in the document",
+                        f"/projects/{project}/documents/{fact.document_id}?fragment={fragment.id}",
+                    ).classes(
+                        "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
+                    ).mark("source-link")
             source_panel.set_visibility(True)
 
         actions = _CardActions(
@@ -485,32 +559,50 @@ class FactsPage:
 
     def _card(self, item: EntityAttributes, actions: "_CardActions") -> None:
         entity = item.entity
-        with ui.card().classes("w-full").mark(f"entity-card entity-{entity.id}"):
-            with ui.row().classes("w-full items-center gap-3"):
-                ui.label(entity.label).classes("text-lg font-medium").mark("entity-label")
+        with card("w-full p-0 overflow-hidden").mark(f"entity-card entity-{entity.id}"):
+            with ui.row().classes(
+                "w-full items-center gap-2.5 px-4 py-3 bg-slate-50/80 border-b border-slate-100 "
+                "flex-wrap"
+            ):
+                ui.label(entity.label).classes("text-base font-semibold text-slate-900").mark(
+                    "entity-label"
+                )
                 ui.badge(entity.type).props("color=primary outline").mark("entity-type")
                 _status_badge(entity.status, f"entity-status entity-{entity.id}")
-                ui.label(f"run {entity.run_id}").classes("text-sm text-grey-7")
+                ui.label(f"run {entity.run_id}").classes("text-xs text-slate-500 font-mono")
                 ui.space()
                 if entity.status is not FactStatus.REJECTED:
                     ui.button(
                         "Validate all",
+                        icon="done_all",
                         on_click=partial(actions.review_entity, entity.id, EntityDecision.VALIDATE),
-                    ).props("flat dense color=positive").mark(f"validate-entity entity-{entity.id}")
+                    ).props("flat dense no-caps size=sm color=positive").mark(
+                        f"validate-entity entity-{entity.id}"
+                    )
                     ui.button(
                         "Reject entity",
+                        icon="block",
                         on_click=partial(actions.review_entity, entity.id, EntityDecision.REJECT),
-                    ).props("flat dense color=negative").mark(f"reject-entity entity-{entity.id}")
-            for group in item.attributes:
-                self._attribute(group, actions)
-            for relation in item.relations:
-                self._relation(relation, actions)
+                    ).props("flat dense no-caps size=sm color=negative").mark(
+                        f"reject-entity entity-{entity.id}"
+                    )
+            with ui.column().classes("w-full p-4 gap-3"):
+                for group in item.attributes:
+                    self._attribute(group, actions)
+                for relation in item.relations:
+                    self._relation(relation, actions)
 
     def _attribute(self, group: AttributeFacts, actions: "_CardActions") -> None:
         conflict = group.agreement is Agreement.CONFLICT
-        with ui.column().classes("w-full gap-1 border-t pt-1").mark("attribute"):
+        with (
+            ui.column()
+            .classes("w-full gap-1.5 border-t border-slate-100 pt-3 first:border-t-0 first:pt-0")
+            .mark("attribute")
+        ):
             with ui.row().classes("items-center gap-2"):
-                ui.label(group.attribute).classes("font-medium").mark("attribute-name")
+                ui.label(group.attribute).classes(
+                    "text-xs font-semibold uppercase tracking-wide text-slate-500"
+                ).mark("attribute-name")
                 if group.agreement is not None:
                     ui.badge(group.agreement.value, color="negative" if conflict else "grey").props(
                         "outline"
@@ -519,81 +611,117 @@ class FactsPage:
                 self._value(value, conflict, actions)
 
     def _value(self, value: AttributeValue, conflict: bool, actions: "_CardActions") -> None:
-        with ui.column().classes("w-full gap-0 pl-4").mark("value"):
-            with ui.row().classes("items-center gap-2"):
-                ui.label(format_value(value.value, value.unit)).mark("value-text")
+        with ui.column().classes("w-full gap-1 pl-2").mark("value"):
+            with ui.row().classes("items-center gap-2.5"):
+                ui.label(format_value(value.value, value.unit)).classes(
+                    "text-sm font-medium text-slate-900"
+                ).mark("value-text")
                 counted = [f for f in value.facts if f.status is not FactStatus.REJECTED]
                 if conflict and counted:
                     ui.button(
-                        "Choose this value", on_click=partial(actions.resolve, counted[0].id)
-                    ).props("flat dense color=primary").mark(f"choose-value fact-{counted[0].id}")
+                        "Choose this value",
+                        icon="check_circle",
+                        on_click=partial(actions.resolve, counted[0].id),
+                    ).props("unelevated dense no-caps size=sm color=primary").mark(
+                        f"choose-value fact-{counted[0].id}"
+                    )
             for fact in value.facts:
                 self._fact(fact, actions)
 
     def _fact(self, fact: Fact, actions: "_CardActions") -> None:
-        row = ui.row().classes("w-full items-center gap-2 pl-4 rounded cursor-pointer")
+        row = ui.row().classes(
+            "w-full items-center gap-2 pl-3 pr-2 py-1 rounded-lg cursor-pointer "
+            "hover:bg-slate-50 transition-colors"
+        )
         row.mark(f"fact fact-{fact.id}").on("click", partial(actions.select, fact.id))
         actions.rows[fact.id] = row
         with row:
             _status_badge(fact.status, f"fact-status fact-{fact.id}")
             ui.button(
                 f"{fact.document_name} #{fact.fragment_id}",
+                icon="description",
                 on_click=partial(actions.open_source, fact),
-            ).props("flat dense no-caps").mark(f"source fact-{fact.id}")
+            ).props("flat dense no-caps size=sm").classes("text-indigo-600 font-mono").mark(
+                f"source fact-{fact.id}"
+            )
             if fact.raw_text:
-                ui.label(f"“{fact.raw_text}”").classes("text-sm text-grey-8 italic").mark(
+                ui.label(f"“{fact.raw_text}”").classes("text-xs text-slate-600 italic").mark(
                     "raw-text"
                 )
-            ui.label(f"run {fact.run_id}").classes("text-xs text-grey-7")
+            ui.label(f"run {fact.run_id}").classes("text-xs text-slate-400 font-mono")
             if fact.review_note:
-                ui.label(f"Note: {fact.review_note}").classes("text-xs").mark("review-note")
+                ui.label(f"Note: {fact.review_note}").classes(
+                    "text-xs text-slate-700 bg-slate-100 px-2 py-0.5 rounded"
+                ).mark("review-note")
             ui.space()
             if fact.status is FactStatus.PROPOSED:
                 ui.button(
                     "Validate",
+                    icon="check",
                     on_click=partial(actions.review_fact, fact.id, ReviewDecision.VALIDATE),
-                ).props("flat dense color=positive").mark(f"validate-fact fact-{fact.id}")
+                ).props("flat dense no-caps size=sm color=positive").mark(
+                    f"validate-fact fact-{fact.id}"
+                )
                 ui.button(
                     "Reject",
+                    icon="close",
                     on_click=partial(actions.review_fact, fact.id, ReviewDecision.REJECT, True),
-                ).props("flat dense color=negative").mark(f"reject-fact fact-{fact.id}")
+                ).props("flat dense no-caps size=sm color=negative").mark(
+                    f"reject-fact fact-{fact.id}"
+                )
             else:
                 ui.button(
-                    "Undo", on_click=partial(actions.review_fact, fact.id, ReviewDecision.UNDO)
-                ).props("flat dense").mark(f"undo-fact fact-{fact.id}")
+                    "Undo",
+                    icon="undo",
+                    on_click=partial(actions.review_fact, fact.id, ReviewDecision.UNDO),
+                ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
+                    f"undo-fact fact-{fact.id}"
+                )
 
     def _relation(self, relation: Relation, actions: "_CardActions") -> None:
         with (
             ui.row()
-            .classes("w-full items-center gap-2 border-t pt-1")
+            .classes("w-full items-center gap-2.5 border-t border-slate-100 pt-2.5")
             .mark(f"relation relation-{relation.id}")
         ):
-            ui.label(f"{relation.type} → {relation.target_label}").mark("relation-text")
+            ui.icon("arrow_forward", size="xs").classes("text-slate-400")
+            ui.label(f"{relation.type} → {relation.target_label}").classes(
+                "text-sm font-medium text-slate-700"
+            ).mark("relation-text")
             _status_badge(relation.status, f"relation-status relation-{relation.id}")
             ui.label(f"#{relation.fragment_id} · run {relation.run_id}").classes(
-                "text-xs text-grey-7"
+                "text-xs text-slate-400 font-mono"
             )
             if relation.review_note:
-                ui.label(f"Note: {relation.review_note}").classes("text-xs").mark("review-note")
+                ui.label(f"Note: {relation.review_note}").classes(
+                    "text-xs text-slate-700 bg-slate-100 px-2 py-0.5 rounded"
+                ).mark("review-note")
             ui.space()
             if relation.status is FactStatus.PROPOSED:
                 ui.button(
                     "Validate",
+                    icon="check",
                     on_click=partial(actions.review_relation, relation.id, ReviewDecision.VALIDATE),
-                ).props("flat dense color=positive").mark(
+                ).props("flat dense no-caps size=sm color=positive").mark(
                     f"validate-relation relation-{relation.id}"
                 )
                 ui.button(
                     "Reject",
+                    icon="close",
                     on_click=partial(
                         actions.review_relation, relation.id, ReviewDecision.REJECT, True
                     ),
-                ).props("flat dense color=negative").mark(f"reject-relation relation-{relation.id}")
+                ).props("flat dense no-caps size=sm color=negative").mark(
+                    f"reject-relation relation-{relation.id}"
+                )
             else:
                 ui.button(
                     "Undo",
+                    icon="undo",
                     on_click=partial(actions.review_relation, relation.id, ReviewDecision.UNDO),
-                ).props("flat dense").mark(f"undo-relation relation-{relation.id}")
+                ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
+                    f"undo-relation relation-{relation.id}"
+                )
 
 
 @dataclass(frozen=True)

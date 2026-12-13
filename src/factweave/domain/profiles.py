@@ -42,6 +42,8 @@ class AttributeSpec:
     required: bool = False
     vocab: str | None = None
     """Vocabulary of an enum attribute; None for the other kinds."""
+    many: bool = False
+    """True when an entity may have several values for it, one fact each."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,8 @@ class Profile:
     entity_types: tuple[EntityType, ...]
     relation_types: tuple[RelationType, ...]
     checks: tuple[CheckSpec, ...] = field(default=())
+    method: tuple[str, ...] = field(default=())
+    """Extraction rules the client follows, in file order."""
 
     def vocabulary(self, name: str) -> Vocabulary | None:
         return next((vocab for vocab in self.vocabularies if vocab.name == name), None)

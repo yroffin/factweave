@@ -282,8 +282,10 @@ async def test_profiles_list(world: McpWorld) -> None:
 async def test_profile_read(world: McpWorld) -> None:
     profile = await world.call("profile_read", name="tender")
     assert profile["name"] == "tender"
-    assert len(profile["entity_types"]) == 12
-    assert len(profile["relation_types"]) == 14
+    assert next(iter(profile)) == "method"
+    assert len(profile["method"]) == 8
+    assert len(profile["entity_types"]) == 14
+    assert len(profile["relation_types"]) == 16
     assert profile["vocabularies"]["tax_basis"] == ["HT", "TTC"]
     consultation = next(e for e in profile["entity_types"] if e["name"] == "consultation")
     assert {
@@ -292,6 +294,20 @@ async def test_profile_read(world: McpWorld) -> None:
         "required": False,
         "vocab": "procedure",
     } in consultation["attributes"]
+    issue = next(e for e in profile["entity_types"] if e["name"] == "issue")
+    assert {
+        "name": "evidence",
+        "type": "text",
+        "required": False,
+        "vocab": None,
+        "many": True,
+    } in issue["attributes"]
+    assert all(
+        "many" not in attribute
+        for entity in profile["entity_types"]
+        for attribute in entity["attributes"]
+        if attribute["name"] != "evidence"
+    )
     assert {"name": "HAS_LOT", "sources": ["consultation"], "target": "lot"} in profile[
         "relation_types"
     ]

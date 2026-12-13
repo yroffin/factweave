@@ -40,10 +40,23 @@ def write(folder: Path, text: str, name: str = "mini.yaml") -> Path:
 
 def test_tender_profile_counts() -> None:
     profile = YamlProfileRepository(PROFILES).get("tender")
-    assert profile.version == 1
-    assert len(profile.entity_types) == 12
-    assert len(profile.relation_types) == 14
+    assert profile.version == 2
+    assert len(profile.entity_types) == 14
+    assert len(profile.relation_types) == 16
     assert len(profile.checks) == 9
+    assert len(profile.method) == 8
+    assert profile.method[0] == "Never guess. Leave out an attribute the documents do not state."
+
+
+def test_tender_profile_many_only_on_issue_evidence() -> None:
+    profile = YamlProfileRepository(PROFILES).get("tender")
+    many = [
+        (entity.name, spec.name)
+        for entity in profile.entity_types
+        for spec in entity.attributes
+        if spec.many
+    ]
+    assert many == [("issue", "evidence")]
 
 
 def test_tender_profile_mapping() -> None:
@@ -72,6 +85,33 @@ def test_tender_profile_validates_facts_and_relations() -> None:
     assert validate_relation(profile, "EVALUATES", "milestone", "lot") != []
 
 
+def test_tender_profile_v2_facts() -> None:
+    profile = YamlProfileRepository(PROFILES).get("tender")
+    assert validate_fact(profile, ProposedFact("penalty", "basis", "per_calendar_day")) == []
+    assert validate_fact(profile, ProposedFact("penalty", "amount", 200, "HT")) == []
+    assert validate_fact(profile, ProposedFact("milestone", "kind", "publication")) == []
+    [error] = validate_fact(profile, ProposedFact("issue", "kind", "incoherence"))
+    assert error.field == "value"
+    assert error.allowed == (
+        "contradiction",
+        "missing_document",
+        "broken_reference",
+        "obsolete_reference",
+        "copy_paste",
+        "ambiguity",
+        "other",
+    )
+
+
+def test_tender_profile_v2_relations() -> None:
+    profile = YamlProfileRepository(PROFILES).get("tender")
+    assert validate_relation(profile, "HAS_ISSUE", "consultation", "issue") == []
+    assert validate_relation(profile, "CITES", "penalty", "reference") == []
+    assert [e.field for e in validate_relation(profile, "HAS_PENALTY", "issue", "penalty")] == [
+        "source_type"
+    ]
+
+
 def test_repository_names_and_unknown_profile() -> None:
     repository = YamlProfileRepository(PROFILES)
     assert repository.names() == ["tender"]
@@ -83,6 +123,19 @@ def test_minimal_profile_loads(tmp_path: Path) -> None:
     profile = load_profile(write(tmp_path, MINIMAL))
     assert profile.name == "mini"
     assert profile.checks == ()
+    assert profile.method == ()
+
+
+def test_method_and_many_load(tmp_path: Path) -> None:
+    text = MINIMAL.replace(
+        "description: Minimal.\n", "description: Minimal.\nmethod:\n  - Never guess.\n"
+    ).replace("{type: string, required: true}", "{type: string, required: true, many: true}")
+    profile = load_profile(write(tmp_path, text))
+    assert profile.method == ("Never guess.",)
+    lot = profile.entity_type("lot")
+    assert lot is not None
+    number = lot.attribute("number")
+    assert number is not None and number.many
 
 
 @pytest.mark.parametrize(
@@ -124,6 +177,15 @@ def test_minimal_profile_loads(tmp_path: Path) -> None:
             "entity_types.lot.attributes.number.mandatory",
         ),
         ("version: 1", "version: one", "version"),
+        (
+            "number: {type: string, required: true}",
+            'number: {type: string, many: "yes"}',
+            "entity_types.lot.attributes.number.many",
+        ),
+        ("description: Minimal.", "description: Minimal.\nmethod: ['']", "method.0"),
+        ("description: Minimal.", "description: Minimal.\nmethod: ['  ']", "method.0"),
+        ("description: Minimal.", "description: Minimal.\nmethod: [ok, 3]", "method.1"),
+        ("description: Minimal.", "description: Minimal.\nmethod: [ok, null]", "method.1"),
     ],
 )
 def test_broken_profile_names_the_file_and_the_key(

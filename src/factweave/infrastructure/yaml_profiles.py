@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from pydantic import ValidationError as PydanticValidationError
 
 from factweave.domain.profiles import (
@@ -46,6 +46,7 @@ class _AttributeModel(_Strict):
     type: str
     required: bool = False
     vocab: str | None = None
+    many: StrictBool = False
 
 
 class _EntityTypeModel(_Strict):
@@ -68,6 +69,7 @@ class _ProfileModel(_Strict):
     profile: str
     version: int
     description: str
+    method: list[StrictStr] = Field(default_factory=list)
     vocabularies: dict[str, list[str]] = Field(default_factory=dict)
     entity_types: dict[str, _EntityTypeModel]
     relation_types: dict[str, _RelationTypeModel] = Field(default_factory=dict)
@@ -77,6 +79,9 @@ class _ProfileModel(_Strict):
 def _consistency_errors(model: _ProfileModel) -> list[str]:
     """`key: message` for every reference the schema alone cannot check."""
     errors: list[str] = []
+    for index, rule in enumerate(model.method):
+        if not rule.strip():
+            errors.append(f"method.{index}: a rule must not be empty")
     for name, values in model.vocabularies.items():
         if not values:
             errors.append(f"vocabularies.{name}: a vocabulary needs at least one value")
@@ -141,6 +146,7 @@ def _to_domain(model: _ProfileModel) -> Profile:
                         kind=_KINDS[attribute.type],
                         required=attribute.required,
                         vocab=attribute.vocab,
+                        many=attribute.many,
                     )
                     for attribute_name, attribute in entity.attributes.items()
                 ),
@@ -162,6 +168,7 @@ def _to_domain(model: _ProfileModel) -> Profile:
         checks=tuple(
             CheckSpec(check.id, check.severity, check.description) for check in model.checks
         ),
+        method=tuple(model.method),
     )
 
 

@@ -6,11 +6,12 @@ SQLite never blocks the event loop.
 """
 
 from dataclasses import dataclass
+from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel
+from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from factweave.application.documents import ListDocuments, OpenProject
 from factweave.application.profiles import GetProfile, ListProfiles
@@ -112,6 +113,15 @@ class AttributeOut(BaseModel):
     type: str
     required: bool
     vocab: str | None
+    many: bool = False
+    """Shown only when true: the entity may have several values, one fact each."""
+
+    @model_serializer(mode="wrap")
+    def _omit_single_valued(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.many:
+            data.pop("many", None)
+        return data
 
 
 class EntityTypeOut(BaseModel):
@@ -132,6 +142,7 @@ class CheckOut(BaseModel):
 
 
 class ProfileOut(BaseModel):
+    method: list[str]
     name: str
     version: int
     description: str
@@ -143,6 +154,7 @@ class ProfileOut(BaseModel):
 
 def _profile_out(profile: Profile) -> ProfileOut:
     return ProfileOut(
+        method=list(profile.method),
         name=profile.name,
         version=profile.version,
         description=profile.description,
@@ -157,6 +169,7 @@ def _profile_out(profile: Profile) -> ProfileOut:
                         type=spec.kind.value,
                         required=spec.required,
                         vocab=spec.vocab,
+                        many=spec.many,
                     )
                     for spec in entity.attributes
                 ],
@@ -359,8 +372,13 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
 
     @server.tool(annotations=_READ_ONLY)
     def profile_read(name: str) -> ProfileOut:
-        """Read a business profile: vocabularies, entity types with their attributes
-        (type, required, vocab), relation types (sources, target) and checks.
+        """Read a business profile: its extraction method, vocabularies, entity types
+        with their attributes (type, required, vocab, many), relation types (sources,
+        target) and checks.
+
+        Follow every rule of `method` when you extract facts. An attribute with
+        `many: true` may hold several values for one entity, one fact each; the others
+        hold one value.
 
         Attribute types: string, text, int, bool, date (YYYY-MM-DD), datetime (ISO 8601
         with offset), money (number, unit from vocabulary tax_basis), percent (0-100),

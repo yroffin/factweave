@@ -23,15 +23,24 @@ English; French domain terms appear only as vocabulary values (ADR 0001).
 | `profile`        | Profile name (required)                                          |
 | `version`        | Integer (required)                                               |
 | `description`    | Text (required)                                                  |
+| `method`         | List of extraction rules, non-empty strings (optional)           |
 | `vocabularies`   | Name -> list of allowed values (at least one)                    |
 | `entity_types`   | Name -> `description` (optional) and `attributes` (required)     |
 | `relation_types` | Name -> `source` (one entity type or a list) and `target` (one)  |
 | `checks`         | List of `id`, `severity` (`info`, `warning`, `error`), `description` |
 
-An attribute is `{type, required (default false), vocab}`. Unknown keys are refused
-at every level.
+An attribute is `{type, required (default false), vocab, many (default false)}`.
+`many: true` means an entity may have several values for the attribute, one fact
+each; otherwise it has one value. `many` is `true` or `false`, nothing else (a string
+such as `"yes"` is refused). Unknown keys are refused at every level.
+
+`method` holds the rules the client follows to turn the documents' wording into values
+(time zone, number format, when to create an entity...). The server serves them with
+the profile (`profile_read`, see mcp.md) and does not enforce them; the validator
+enforces what it can.
 
 Rules checked at load:
+- every `method` rule is a string that is not empty or blank;
 - `type` is one of the attribute types below;
 - an `enum` attribute has a `vocab` naming an existing vocabulary; no other type takes
   a `vocab`;

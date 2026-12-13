@@ -119,13 +119,15 @@ An unknown id fails with `Fragment <id> not found` and returns nothing.
 The profiles (see profiles.md), sorted by name: each with `name` and `description`.
 
 ### `profile_read(name)`
-One profile, to know what may be extracted:
+One profile, to know what may be extracted and how. The tool description tells the
+client to follow every rule of `method`.
 
 | Field            | Content                                                        |
 |------------------|----------------------------------------------------------------|
+| `method`         | The extraction rules (list of strings, `[]` if none); first field |
 | `name`, `version`, `description` | As in the profile file                         |
 | `vocabularies`   | Vocabulary name -> its values                                  |
-| `entity_types`   | Each with `name`, `description` (`null` if none) and `attributes`: `name`, `type` (attribute type of profiles.md, `list_of_strings` for `list[string]`), `required`, `vocab` (`null` unless enum) |
+| `entity_types`   | Each with `name`, `description` (`null` if none) and `attributes`: `name`, `type` (attribute type of profiles.md, `list_of_strings` for `list[string]`), `required`, `vocab` (`null` unless enum), and `many: true` only on an attribute that may hold several values (absent otherwise) |
 | `relation_types` | Each with `name`, `sources` (list) and `target`                |
 | `checks`         | Each with `id` and `description`                               |
 

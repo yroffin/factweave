@@ -39,8 +39,20 @@ Every page shares:
   `Project <name> already exists`.
 
 ## Project page (`/projects/<name>`)
-- A link `← Projects` back to the home page, then the project name as title.
+- A link `← Projects` back to the home page, then the project name as title, with a
+  `Delete project` button.
 - An unknown project shows `Project <name> not found`.
+
+### Delete project
+- `Delete project` opens a dialog `Delete project <name>?` saying that its documents,
+  fragments and files are deleted for good, with a `Project name` field, `Cancel` and
+  `Delete`. `Delete` is enabled only when the field holds exactly the project name.
+- `Cancel`, or closing the dialog, changes nothing.
+- On `Delete` (see projects.md, Delete a project): the page goes to the home page with
+  the notification `Project <name> deleted`. A refusal (`... has a document
+  importing`, `... not found`) is shown as a notification and the page stays.
+- Another page left open on the project shows `Project <name> not found` when it is
+  reloaded.
 
 ### Document list
 - One row per document, in import order: file name, status (`importing`,
@@ -50,6 +62,14 @@ Every page shares:
   Re-import). Pressing it shows the document `importing` at once; the import runs in
   the background, like an upload. An error (document already importing or gone) is
   shown as a notification.
+- A `Delete` button on each document that is not `importing`. It opens a dialog
+  `Delete <file name>?` saying that its fragments and converted document are deleted
+  too, with `Cancel` and `Delete`. `Cancel`, or closing the dialog, changes nothing.
+  On `Delete` (see documents.md, Delete), the row disappears and the notification
+  `Document <file name> deleted` is shown; a refusal is shown as a notification, and
+  a file that could not be removed as a warning notification. A document page left
+  open on it shows `Document <id> not found` when reloaded.
+- Deletions run off the NiceGUI event loop.
 - With no document, shows `No document yet.`.
 - The list refreshes by itself every second when a document changes, in every open
   page.

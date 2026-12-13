@@ -45,6 +45,14 @@ class ProjectNotFoundError(Exception):
         self.name = name
 
 
+class ProjectImportingError(Exception):
+    """A document of the project is being imported: the project cannot be deleted now."""
+
+    def __init__(self, name: ProjectName) -> None:
+        super().__init__(f"Project {name} has a document importing")
+        self.name = name
+
+
 class ProjectRepository(Protocol):
     """Where projects are stored."""
 
@@ -58,4 +66,15 @@ class ProjectRepository(Protocol):
 
     def create(self, name: ProjectName) -> None:
         """Create the project; raise ProjectAlreadyExistsError if it exists."""
+        ...
+
+    def delete(self, name: ProjectName) -> None:
+        """Remove the project and all its data; it is gone for readers at once.
+
+        Raise ProjectNotFoundError if there is no such project.
+        """
+        ...
+
+    def purge_deleted(self) -> int:
+        """Remove what a deletion interrupted by a stop left behind; return how many."""
         ...

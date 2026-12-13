@@ -3,7 +3,11 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
-from factweave.domain.documents import DocumentAlreadyExistsError, DocumentFileName
+from factweave.domain.documents import (
+    DocumentAlreadyExistsError,
+    DocumentFileName,
+    DocumentFileNotRemovedError,
+)
 from factweave.domain.projects import ProjectName
 
 
@@ -28,6 +32,12 @@ class FileSystemDocumentFiles:
 
     def read(self, project: ProjectName, file_name: DocumentFileName) -> bytes:
         return self._path(project, file_name).read_bytes()
+
+    def remove(self, project: ProjectName, file_name: DocumentFileName) -> None:
+        try:
+            self._path(project, file_name).unlink(missing_ok=True)
+        except OSError as error:
+            raise DocumentFileNotRemovedError(file_name) from error
 
 
 class SystemClock:

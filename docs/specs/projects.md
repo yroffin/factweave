@@ -34,5 +34,23 @@ per project (ADR 0001); nothing is shared between projects.
 - Otherwise, creates `PROJECTS_DIR/<name>/files/`. The project then appears in the
   list.
 
+## Delete a project
+- Input: a project name. Offered in the UI only, never over MCP.
+- Refused, and nothing changes, when there is no such project or the name is invalid
+  (`Project <name> not found`), or when one of its documents is `importing`
+  (`Project <name> has a document importing`). The check and the deletion hold the
+  project's lock (see documents.md, Concurrent changes).
+- Otherwise the project folder is renamed in one step to
+  `PROJECTS_DIR/.deleted-<name>-<UTC timestamp>/`, then removed with all its content.
+  From the rename on, the project is not listed and every use of it answers
+  `Project <name> not found`.
+- Deletion is for good: there is no trash and no undo.
+- The name can be used again: a new project with it starts empty.
+
+## Interrupted deletions
+- A `.deleted-*` folder is never a project (not a valid name).
+- At startup, `core` removes every `.deleted-*` folder left by a deletion that a stop
+  or an error interrupted.
+
 ## Configuration
 - `PROJECTS_DIR` (default `./projects`): see configuration.md.

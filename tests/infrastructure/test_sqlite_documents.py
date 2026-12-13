@@ -9,6 +9,7 @@ from fakes import sample_fragments
 from factweave.domain.documents import (
     DocumentFileName,
     DocumentImportingError,
+    DocumentIsImportingError,
     DocumentNotFoundError,
     DocumentStatus,
     Fragment,
@@ -56,7 +57,7 @@ def test_first_write_creates_the_schema_at_the_current_version(
 ) -> None:
     store.add(DEMO, DocumentFileName("a.pdf"), NOW)
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"document", "fragment", "docling_document"} <= tables
 
@@ -177,7 +178,7 @@ def test_a_version_1_database_is_upgraded_and_keeps_its_data(
     assert (document.file_name.value, document.fragment_count) == ("old.pdf", 1)
     assert store.fragments(DEMO, 1, FragmentFilter(), 0, 20)[0].fragment.text == "old text"
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert docling_json(tmp_path, 1) is None
     store.restart(DEMO, 1)
     store.complete(DEMO, 1, sample_fragments(1), "{}")
@@ -291,3 +292,83 @@ def test_docling_json_and_its_size_in_utf8_bytes(store: SqliteDocumentStore) -> 
     store.complete(DEMO, document.id, sample_fragments(1), '{"name": "Règlement"}')
     assert store.docling_json(DEMO, document.id) == '{"name": "Règlement"}'
     assert store.docling_json_size(DEMO, document.id) == len('{"name": "Règlement"}'.encode())
+
+
+# ---------------------------------------------------------------- delete (change 0009)
+
+
+def test_delete_removes_the_document_its_fragments_and_json(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    kept = imported_document(store, sample_fragments(1))
+    document = store.add(DEMO, DocumentFileName("gone.pdf"), NOW)
+    store.complete(DEMO, document.id, sample_fragments(2), "{}")
+
+    assert store.delete(DEMO, document.id) == DocumentFileName("gone.pdf")
+
+    assert [d.id for d in store.list(DEMO)] == [kept]
+    assert store.fragments(DEMO, document.id, FragmentFilter(), 0, 20) == []
+    assert docling_json(tmp_path, document.id) is None
+    assert not store.exists(DEMO, DocumentFileName("gone.pdf"))
+    assert store.count_fragments(DEMO, kept, FragmentFilter()) == 1
+
+
+def test_delete_refuses_an_unknown_or_importing_document(store: SqliteDocumentStore) -> None:
+    document = store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    with pytest.raises(DocumentNotFoundError):
+        store.delete(DEMO, document.id + 1)
+    with pytest.raises(DocumentIsImportingError, match=r"Document a\.pdf is importing"):
+        store.delete(DEMO, document.id)
+    assert [d.id for d in store.list(DEMO)] == [document.id]
+
+
+def test_delete_in_a_project_without_database_creates_none(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    with pytest.raises(DocumentNotFoundError):
+        store.delete(DEMO, 1)
+    assert not (tmp_path / "demo" / "db.sqlite").exists()
+
+
+def test_ids_of_a_deleted_document_are_never_given_again(store: SqliteDocumentStore) -> None:
+    store.add(DEMO, DocumentFileName("a.pdf"), NOW)
+    last = store.add(DEMO, DocumentFileName("b.pdf"), NOW)
+    store.complete(DEMO, last.id, sample_fragments(2), "{}")
+    old_fragments = {s.id for s in store.fragments(DEMO, last.id, FragmentFilter(), 0, 20)}
+    store.delete(DEMO, last.id)
+
+    renewed = store.add(DEMO, DocumentFileName("b.pdf"), NOW)
+    store.complete(DEMO, renewed.id, sample_fragments(2), "{}")
+
+    assert renewed.id > last.id
+    new_fragments = {s.id for s in store.fragments(DEMO, renewed.id, FragmentFilter(), 0, 20)}
+    assert min(new_fragments) > max(old_fragments)
+
+
+def test_a_version_2_database_is_upgraded_and_never_gives_a_deleted_id_again(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    with database(tmp_path) as db:  # what a core knowing migrations 1 and 2 created
+        for migration in MIGRATIONS[:2]:
+            for statement in migration:
+                db.execute(statement)
+        for document_id, name in [(1, "a.pdf"), (2, "b.pdf")]:
+            db.execute(
+                "INSERT INTO document (id, file_name, status, imported_at)"
+                " VALUES (?, ?, 'imported', ?)",
+                (document_id, name, NOW.isoformat()),
+            )
+            db.execute(
+                "INSERT INTO fragment (document_id, position, text, headings, pages, item_refs)"
+                " VALUES (?, 0, 'text', '[]', '[]', '[]')",
+                (document_id,),
+            )
+        db.execute("INSERT INTO docling_document (document_id, json) VALUES (2, '{}')")
+        db.execute("PRAGMA user_version = 2")
+
+    assert [(d.id, d.fragment_count) for d in store.list(DEMO)] == [(1, 1), (2, 1)]
+    store.delete(DEMO, 2)
+    assert store.add(DEMO, DocumentFileName("c.pdf"), NOW).id == 3
+    with database(tmp_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

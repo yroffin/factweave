@@ -204,3 +204,115 @@ async def test_reimport_without_the_original_file_fails(make_ui: MakeUi) -> None
         (world.root / "demo" / "files" / "sample.pdf").unlink()
         user.find(marker="reimport").click()
         await wait_for(user, "Original file missing", marker="document-error")
+
+
+# ---------------------------------------------------------------- delete (change 0009)
+
+
+def delete_buttons(user: User) -> int:
+    """Number of document Delete buttons on the page (find raises when there is none)."""
+    try:
+        elements = user.find(marker="delete").elements
+    except AssertionError:
+        return 0
+    return len([e for e in elements if isinstance(e, ui.button)])
+
+
+async def test_delete_is_offered_except_while_importing(make_ui: MakeUi) -> None:
+    converter = FakeConverter()
+    world = make_ui(converter)
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        converter.gate.clear()
+        await upload(user, "held.pdf", b"%PDF")
+        await wait_for(user, "importing", marker="status-importing")
+        assert delete_buttons(user) == 0
+        converter.gate.set()
+        await wait_for(user, "imported", marker="status-imported")
+        assert delete_buttons(user) == 1
+
+
+async def test_cancel_keeps_the_document(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF")
+        await wait_for(user, "imported", marker="status-imported")
+        user.find(marker="delete").click()
+        await user.should_see("Delete sample.pdf?", marker="confirm-title")
+        user.find(marker="cancel-delete").click()
+        await user.should_not_see("Delete sample.pdf?")
+        await user.should_see("imported", marker="status-imported")
+    assert (world.root / "demo" / "files" / "sample.pdf").exists()
+
+
+async def test_delete_removes_the_document_its_fragments_and_file(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF")
+        await wait_for(user, "imported", marker="status-imported")
+        user.find(marker="delete").click()
+        await user.should_see("Delete sample.pdf?", marker="confirm-title")
+        user.find(marker="confirm-delete").click()
+        await user.should_see("Document sample.pdf deleted")
+        await user.should_see(NO_DOCUMENT_MESSAGE)
+        await user.open("/projects/demo/documents/1")
+        await user.should_see("Document 1 not found")
+
+    assert not (world.root / "demo" / "files" / "sample.pdf").exists()
+    with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
+        counts = [
+            db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            for table in ("document", "fragment", "docling_document")
+        ]
+    assert counts == [0, 0, 0]
+
+
+async def test_delete_project_needs_its_exact_name(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    (world.root / "other").mkdir()
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "sample.pdf", b"%PDF")
+        await wait_for(user, "imported", marker="status-imported")
+        user.find(marker="delete-project").click()
+        await user.should_see("Delete project demo?")
+        [confirm] = user.find(marker="confirm-delete").elements
+        assert not confirm.enabled
+        user.find(marker="confirm-name").type("dem")
+        assert not confirm.enabled
+        user.find(marker="confirm-name").type("o")
+        assert confirm.enabled
+        user.find(marker="confirm-delete").click()
+        await user.should_see("Project demo deleted")
+        await user.should_see("Projects")
+        await user.should_see("other")
+        await user.open("/projects/demo")
+        await user.should_see("Project demo not found", marker="not-found")
+
+    assert sorted(p.name for p in world.root.iterdir()) == ["other"]
+
+
+async def test_delete_project_with_a_document_importing_is_refused(make_ui: MakeUi) -> None:
+    converter = FakeConverter()
+    world = make_ui(converter)
+    demo_project(world)
+    try:
+        async with user_simulation(root=world.shell.render) as user:
+            await user.open("/projects/demo")
+            converter.gate.clear()
+            await upload(user, "held.pdf", b"%PDF")
+            await wait_for(user, "importing", marker="status-importing")
+            user.find(marker="delete-project").click()
+            await user.should_see("Delete project demo?")
+            user.find(marker="confirm-name").type("demo")
+            user.find(marker="confirm-delete").click()
+            await user.should_see("Project demo has a document importing")
+    finally:
+        converter.gate.set()
+    assert (world.root / "demo" / "files" / "held.pdf").exists()

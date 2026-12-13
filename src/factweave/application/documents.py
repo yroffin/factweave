@@ -1,5 +1,6 @@
-"""Use cases on documents: upload, import, list, recover interrupted imports."""
+"""Use cases on documents: upload, import, list, delete, recover interrupted imports."""
 
+from factweave.application.locks import ProjectLocks
 from factweave.domain.documents import (
     Clock,
     ConversionFailedError,
@@ -79,23 +80,26 @@ class UploadDocument:
         files: DocumentFiles,
         clock: Clock,
         max_upload_mb: int,
+        locks: ProjectLocks | None = None,
     ) -> None:
         self._projects = projects
         self._store = store
         self._files = files
         self._clock = clock
         self._max_upload_mb = max_upload_mb
+        self._locks = locks or ProjectLocks()
 
     def execute(self, project: ProjectName, raw_file_name: str, content: bytes) -> Document:
-        if not self._projects.exists(project):
-            raise ProjectNotFoundError(str(project))
-        file_name = DocumentFileName.from_upload(raw_file_name)
-        if len(content) > self._max_upload_mb * _BYTES_PER_MB:
-            raise FileTooLargeError(self._max_upload_mb)
-        if self._store.exists(project, file_name) or self._files.exists(project, file_name):
-            raise DocumentAlreadyExistsError(file_name)
-        self._files.save(project, file_name, content)
-        return self._store.add(project, file_name, self._clock.now())
+        with self._locks.hold(project):  # not while the project is being deleted
+            if not self._projects.exists(project):
+                raise ProjectNotFoundError(str(project))
+            file_name = DocumentFileName.from_upload(raw_file_name)
+            if len(content) > self._max_upload_mb * _BYTES_PER_MB:
+                raise FileTooLargeError(self._max_upload_mb)
+            if self._store.exists(project, file_name) or self._files.exists(project, file_name):
+                raise DocumentAlreadyExistsError(file_name)
+            self._files.save(project, file_name, content)
+            return self._store.add(project, file_name, self._clock.now())
 
 
 class ImportDocument:
@@ -132,16 +136,39 @@ class ReimportDocument:
     Raises DocumentNotFoundError or DocumentImportingError.
     """
 
-    def __init__(self, store: DocumentStore) -> None:
+    def __init__(self, store: DocumentStore, locks: ProjectLocks | None = None) -> None:
         self._store = store
+        self._locks = locks or ProjectLocks()
 
     def execute(self, project: ProjectName, document_id: int) -> Document:
-        document = self._store.get(project, document_id)
-        if document is None:
-            raise DocumentNotFoundError(document_id)
-        if document.status is DocumentStatus.IMPORTING:
-            raise DocumentImportingError(document.file_name)
-        return self._store.restart(project, document_id)
+        with self._locks.hold(project):
+            document = self._store.get(project, document_id)
+            if document is None:
+                raise DocumentNotFoundError(document_id)
+            if document.status is DocumentStatus.IMPORTING:
+                raise DocumentImportingError(document.file_name)
+            return self._store.restart(project, document_id)
+
+
+class DeleteDocument:
+    """Delete a document, its fragments and converted document, then its file.
+
+    Raises DocumentNotFoundError or DocumentIsImportingError, and nothing changes; or
+    DocumentFileNotRemovedError once the document is deleted but its file stays.
+    """
+
+    def __init__(
+        self, store: DocumentStore, files: DocumentFiles, locks: ProjectLocks | None = None
+    ) -> None:
+        self._store = store
+        self._files = files
+        self._locks = locks or ProjectLocks()
+
+    def execute(self, project: ProjectName, document_id: int) -> DocumentFileName:
+        with self._locks.hold(project):
+            file_name = self._store.delete(project, document_id)
+            self._files.remove(project, file_name)
+        return file_name
 
 
 class MarkInterruptedImports:

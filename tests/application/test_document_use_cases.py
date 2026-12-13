@@ -14,6 +14,7 @@ from factweave.application.documents import (
     IMPORT_INTERRUPTED_MESSAGE,
     INGEST_UNAVAILABLE_MESSAGE,
     ORIGINAL_FILE_MISSING_MESSAGE,
+    DeleteDocument,
     ImportDocument,
     ListDocuments,
     MarkInterruptedImports,
@@ -27,7 +28,9 @@ from factweave.domain.documents import (
     Document,
     DocumentAlreadyExistsError,
     DocumentFileName,
+    DocumentFileNotRemovedError,
     DocumentImportingError,
+    DocumentIsImportingError,
     DocumentNotFoundError,
     DocumentStatus,
     FileTooLargeError,
@@ -252,3 +255,44 @@ def test_reimport_refuses_a_document_still_importing() -> None:
 def test_reimport_of_an_unknown_document() -> None:
     with pytest.raises(DocumentNotFoundError, match="Document 9 not found"):
         ReimportDocument(World().store).execute(DEMO, 9)
+
+
+# ---------------------------------------------------------------- delete (change 0009)
+
+
+def test_delete_removes_the_document_its_fragments_and_its_file() -> None:
+    world = World()
+    kept = imported_document(world)
+    gone = world.upload.execute(DEMO, "gone.pdf", b"%PDF")
+    world.importer(FakeConverter()).execute(DEMO, gone)
+
+    deleted = DeleteDocument(world.store, world.files).execute(DEMO, gone.id)
+
+    assert deleted == DocumentFileName("gone.pdf")
+    assert [d.id for d in world.store.list(DEMO)] == [kept.id]
+    assert (DEMO, gone.id) not in world.store.stored_fragments
+    assert (DEMO, gone.id) not in world.store.stored_json
+    assert not world.files.exists(DEMO, DocumentFileName("gone.pdf"))
+
+
+def test_delete_refuses_an_importing_or_unknown_document_and_changes_nothing() -> None:
+    world = World()
+    document = world.upload.execute(DEMO, "sample.pdf", b"%PDF")
+    delete = DeleteDocument(world.store, world.files)
+    with pytest.raises(DocumentIsImportingError, match=r"Document sample\.pdf is importing"):
+        delete.execute(DEMO, document.id)
+    with pytest.raises(DocumentNotFoundError, match="Document 99 not found"):
+        delete.execute(DEMO, 99)
+    assert [d.id for d in world.store.list(DEMO)] == [document.id]
+    assert world.files.exists(DEMO, DocumentFileName("sample.pdf"))
+
+
+def test_a_file_that_stays_is_reported_after_the_document_is_deleted() -> None:
+    world = World()
+    document = imported_document(world)
+    world.files.stuck.add(document.file_name)
+    with pytest.raises(DocumentFileNotRemovedError):
+        DeleteDocument(world.store, world.files).execute(DEMO, document.id)
+    assert world.store.list(DEMO) == []
+    with pytest.raises(DocumentAlreadyExistsError):  # the file name stays taken
+        world.upload.execute(DEMO, str(document.file_name), b"%PDF")

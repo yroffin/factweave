@@ -96,6 +96,24 @@ sees the numbers and the structure a reader sees (ADR 0007):
   the deleted ones are never given again.
 - A re-import that fails ends `failed` like any import, with no fragment.
 
+## Delete
+- Input: a project and a document id. Offered in the UI only, never over MCP.
+- Refused, and nothing changes, when the document does not exist
+  (`Document <id> not found`) or is `importing` (`Document <file name> is importing`).
+- Otherwise, in one transaction, the document, its fragments and its converted
+  document are deleted; then its original file is removed from `files/` (a file
+  already gone is fine).
+- The document id and the `fragment_id`s of a deleted document are never given again
+  in the project.
+- If the file cannot be removed, the deletion stands and fails with
+  `Document deleted, but its file could not be removed: <file name>`; the file name
+  stays taken (see Upload) until the file is removed by hand.
+
+## Concurrent changes
+`core` is one process. Upload, re-import, deleting a document and deleting a project
+take a lock per project, so a deletion never interleaves with an upload or a
+re-import starting in the same project. Reads take no lock.
+
 ## Statuses
 | Status      | Meaning                                                     |
 |-------------|-------------------------------------------------------------|
@@ -175,8 +193,10 @@ is not.
   (one converted document per imported document).
 - The database is created on the first upload of the project, never just to read.
 - Schema versioned with `PRAGMA user_version` (ADR 0004). An older database is
-  upgraded when it is opened. Version 2 adds `docling_document`; documents imported
-  before have no converted document until they are re-imported.
+  upgraded when it is opened, before foreign keys are enforced. Version 2 adds
+  `docling_document`; documents imported before have no converted document until they
+  are re-imported. Versions 2 and 3 rebuild `fragment` and `document` with
+  AUTOINCREMENT, keeping their ids: an id is never given again.
 - A database newer than `core` is refused with
   `<path> has schema version <n>; this core knows up to <m>`. As every project
   database is opened at startup (see Statuses), `core` then does not start.

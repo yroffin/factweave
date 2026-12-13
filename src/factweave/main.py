@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from factweave.application.docling import ReadDoclingItems, ReadDoclingJson
 from factweave.application.documents import (
+    DeleteDocument,
     GetDocument,
     ImportDocument,
     ListDocuments,
@@ -15,7 +16,13 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
-from factweave.application.projects import CreateProject, ListProjects
+from factweave.application.locks import ProjectLocks
+from factweave.application.projects import (
+    CreateProject,
+    DeleteProject,
+    ListProjects,
+    PurgeDeletedProjects,
+)
 from factweave.application.reading import OutlineDocument, ReadFragments
 from factweave.infrastructure.docling_serve import DoclingServeConverter
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles, SystemClock
@@ -26,7 +33,7 @@ from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
-from factweave.infrastructure.web.project_page import ProjectPage
+from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.word_normalization import WordNormalizingConverter
 
 
@@ -38,12 +45,19 @@ def build_app() -> FastAPI:
     converter = WordNormalizingConverter(DoclingServeConverter(settings.ingest_url))
 
     home_page = HomePage(ListProjects(projects), CreateProject(projects))
+    locks = ProjectLocks()  # one per core: uploads, re-imports and deletions take it
     project_page = ProjectPage(
-        OpenProject(projects),
-        ListDocuments(store),
-        UploadDocument(projects, store, files, SystemClock(), settings.max_upload_mb),
-        ImportDocument(store, files, converter),
-        ReimportDocument(store),
+        ProjectPageUseCases(
+            open_project=OpenProject(projects),
+            list_documents=ListDocuments(store),
+            upload_document=UploadDocument(
+                projects, store, files, SystemClock(), settings.max_upload_mb, locks
+            ),
+            import_document=ImportDocument(store, files, converter),
+            reimport_document=ReimportDocument(store, locks),
+            delete_document=DeleteDocument(store, files, locks),
+            delete_project=DeleteProject(projects, store, locks),
+        ),
         settings.max_upload_mb,
     )
     document_page = DocumentPage(
@@ -68,5 +82,8 @@ def build_app() -> FastAPI:
     return create_app(
         Shell(home_page, project_page, document_page),
         mcp,
-        on_startup=MarkInterruptedImports(projects, store).execute,
+        on_startup=lambda: (
+            PurgeDeletedProjects(projects).execute(),
+            MarkInterruptedImports(projects, store).execute(),
+        ),
     )

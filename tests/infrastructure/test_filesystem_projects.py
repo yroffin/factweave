@@ -2,7 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from factweave.domain.projects import ProjectAlreadyExistsError, ProjectName
+from factweave.domain.projects import (
+    ProjectAlreadyExistsError,
+    ProjectName,
+    ProjectNotFoundError,
+)
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
 
 
@@ -45,3 +49,42 @@ def test_create_refuses_an_existing_project_and_keeps_its_content(tmp_path: Path
     with pytest.raises(ProjectAlreadyExistsError):
         repository.create(ProjectName("demo"))
     assert (tmp_path / "demo" / "files" / "doc.pdf").read_bytes() == b"%PDF"
+
+
+def test_delete_removes_the_project_folder_and_nothing_else(tmp_path: Path) -> None:
+    repository = FileSystemProjectRepository(tmp_path)
+    repository.create(ProjectName("demo"))
+    repository.create(ProjectName("other"))
+    (tmp_path / "demo" / "db.sqlite").write_bytes(b"db")
+    (tmp_path / "demo" / "files" / "a.pdf").write_bytes(b"%PDF")
+
+    repository.delete(ProjectName("demo"))
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["other"]
+    assert repository.list_names() == [ProjectName("other")]
+
+
+def test_delete_an_unknown_project(tmp_path: Path) -> None:
+    with pytest.raises(ProjectNotFoundError):
+        FileSystemProjectRepository(tmp_path).delete(ProjectName("demo"))
+
+
+def test_a_deletion_left_half_done_is_hidden_and_purged(tmp_path: Path) -> None:
+    leftover = tmp_path / ".deleted-demo-20261213T000000000000Z"
+    (leftover / "files").mkdir(parents=True)
+    (tmp_path / "kept").mkdir()
+    repository = FileSystemProjectRepository(tmp_path)
+    assert repository.list_names() == [ProjectName("kept")]
+
+    assert repository.purge_deleted() == 1
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kept"]
+
+
+def test_a_deleted_name_can_be_used_again_for_an_empty_project(tmp_path: Path) -> None:
+    repository = FileSystemProjectRepository(tmp_path)
+    repository.create(ProjectName("demo"))
+    (tmp_path / "demo" / "files" / "a.pdf").write_bytes(b"%PDF")
+    repository.delete(ProjectName("demo"))
+    repository.create(ProjectName("demo"))
+    assert list((tmp_path / "demo" / "files").iterdir()) == []

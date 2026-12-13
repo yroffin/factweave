@@ -9,6 +9,7 @@ from fakes import FakeConverter, FixedClock
 
 from factweave.application.docling import ReadDoclingItems, ReadDoclingJson
 from factweave.application.documents import (
+    DeleteDocument,
     GetDocument,
     ImportDocument,
     ListDocuments,
@@ -16,7 +17,8 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
-from factweave.application.projects import CreateProject, ListProjects
+from factweave.application.locks import ProjectLocks
+from factweave.application.projects import CreateProject, DeleteProject, ListProjects
 from factweave.application.reading import OutlineDocument, ReadFragments
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
@@ -24,7 +26,7 @@ from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.web.app import Shell
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
-from factweave.infrastructure.web.project_page import ProjectPage
+from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 
 
 @dataclass
@@ -48,12 +50,19 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
         store = SqliteDocumentStore(tmp_path)
         files = FileSystemDocumentFiles(tmp_path)
         home = HomePage(ListProjects(projects), CreateProject(projects))
+        locks = ProjectLocks()
         project_page = ProjectPage(
-            OpenProject(projects),
-            ListDocuments(store),
-            UploadDocument(projects, store, files, FixedClock(), max_upload_mb),
-            ImportDocument(store, files, converter),
-            ReimportDocument(store),
+            ProjectPageUseCases(
+                open_project=OpenProject(projects),
+                list_documents=ListDocuments(store),
+                upload_document=UploadDocument(
+                    projects, store, files, FixedClock(), max_upload_mb, locks
+                ),
+                import_document=ImportDocument(store, files, converter),
+                reimport_document=ReimportDocument(store, locks),
+                delete_document=DeleteDocument(store, files, locks),
+                delete_project=DeleteProject(projects, store, locks),
+            ),
             max_upload_mb,
         )
         document_page = DocumentPage(

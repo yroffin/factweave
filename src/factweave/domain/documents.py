@@ -135,6 +135,22 @@ class DocumentImportingError(Exception):
         self.file_name = file_name
 
 
+class DocumentIsImportingError(Exception):
+    """The document is being imported: it cannot be deleted now."""
+
+    def __init__(self, file_name: DocumentFileName) -> None:
+        super().__init__(f"Document {file_name} is importing")
+        self.file_name = file_name
+
+
+class DocumentFileNotRemovedError(Exception):
+    """The document is deleted, but its original file could not be removed."""
+
+    def __init__(self, file_name: DocumentFileName) -> None:
+        super().__init__(f"Document deleted, but its file could not be removed: {file_name}")
+        self.file_name = file_name
+
+
 class ConversionFailedError(Exception):
     """The converter could not convert the document; the message comes from it."""
 
@@ -215,6 +231,14 @@ class DocumentStore(Protocol):
         """Set the status to `failed` with an error message."""
         ...
 
+    def delete(self, project: ProjectName, document_id: int) -> DocumentFileName:
+        """Delete the document, its fragments and its JSON atomically; return its file name.
+
+        Raise DocumentNotFoundError, or DocumentIsImportingError if it is importing
+        (checked in the same transaction). Its ids are never given again.
+        """
+        ...
+
 
 class DocumentFiles(Protocol):
     """The original files of each project."""
@@ -226,6 +250,10 @@ class DocumentFiles(Protocol):
         ...
 
     def read(self, project: ProjectName, file_name: DocumentFileName) -> bytes: ...
+
+    def remove(self, project: ProjectName, file_name: DocumentFileName) -> None:
+        """Remove a file if it is there; raise DocumentFileNotRemovedError if it cannot be."""
+        ...
 
 
 class DocumentConverter(Protocol):

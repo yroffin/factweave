@@ -13,6 +13,7 @@ from factweave.domain.documents import (
     Document,
     DocumentFileName,
     DocumentImportingError,
+    DocumentIsImportingError,
     DocumentNotFoundError,
     DocumentStatus,
     Fragment,
@@ -75,6 +76,23 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         " item_refs FROM fragment",
         "DROP TABLE fragment",
         "ALTER TABLE fragment_v2 RENAME TO fragment",
+    ),
+    (
+        # AUTOINCREMENT: a document id is never given again once the document is
+        # deleted. Rebuilt like fragment in version 2; migrations run before foreign
+        # keys are enforced, so the old table can be dropped under its references.
+        """
+        CREATE TABLE document_v3 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            file_name TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL CHECK (status IN ('importing', 'imported', 'failed')),
+            error TEXT,
+            imported_at TEXT NOT NULL
+        )
+        """,
+        "INSERT INTO document_v3 SELECT id, file_name, status, error, imported_at FROM document",
+        "DROP TABLE document",
+        "ALTER TABLE document_v3 RENAME TO document",
     ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -148,8 +166,8 @@ class SqliteDocumentStore:
         path = self._path(project)
         connection = sqlite3.connect(path, timeout=10, isolation_level=None)
         try:
+            migrate(connection, path)  # before foreign keys: tables may be rebuilt
             connection.execute("PRAGMA foreign_keys = ON")
-            migrate(connection, path)
             yield connection
         finally:
             connection.close()
@@ -356,3 +374,20 @@ class SqliteDocumentStore:
                 "UPDATE document SET status = ?, error = ? WHERE id = ?",
                 (DocumentStatus.FAILED.value, error, document_id),
             )
+
+    def delete(self, project: ProjectName, document_id: int) -> DocumentFileName:
+        if not self._path(project).exists():
+            raise DocumentNotFoundError(document_id)  # never create a database for it
+        with self._transaction(project) as connection:  # BEGIN IMMEDIATE: one writer
+            row = connection.execute(
+                "SELECT file_name, status FROM document WHERE id = ?", (document_id,)
+            ).fetchone()
+            if row is None:
+                raise DocumentNotFoundError(document_id)
+            file_name = DocumentFileName(row[0])
+            if row[1] == DocumentStatus.IMPORTING.value:
+                raise DocumentIsImportingError(file_name)
+            connection.execute("DELETE FROM fragment WHERE document_id = ?", (document_id,))
+            connection.execute("DELETE FROM docling_document WHERE document_id = ?", (document_id,))
+            connection.execute("DELETE FROM document WHERE id = ?", (document_id,))
+        return file_name

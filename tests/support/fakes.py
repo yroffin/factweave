@@ -12,7 +12,9 @@ from factweave.domain.documents import (
     Document,
     DocumentAlreadyExistsError,
     DocumentFileName,
+    DocumentFileNotRemovedError,
     DocumentImportingError,
+    DocumentIsImportingError,
     DocumentNotFoundError,
     DocumentStatus,
     Fragment,
@@ -20,12 +22,14 @@ from factweave.domain.documents import (
     FragmentLocation,
     StoredFragment,
 )
-from factweave.domain.projects import ProjectName
+from factweave.domain.projects import ProjectName, ProjectNotFoundError
 
 
 class InMemoryProjectRepository:
     def __init__(self, *names: str) -> None:
         self.names = [ProjectName(n) for n in names]
+        self.deleted: list[ProjectName] = []
+        self.leftovers = 0  # deletions a stop interrupted
 
     def list_names(self) -> list[ProjectName]:
         return list(self.names)
@@ -35,6 +39,16 @@ class InMemoryProjectRepository:
 
     def create(self, name: ProjectName) -> None:
         self.names.append(name)
+
+    def delete(self, name: ProjectName) -> None:
+        if name not in self.names:
+            raise ProjectNotFoundError(name.value)
+        self.names.remove(name)
+        self.deleted.append(name)
+
+    def purge_deleted(self) -> int:
+        purged, self.leftovers = self.leftovers, 0
+        return purged
 
 
 FIXED_NOW = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -163,10 +177,22 @@ class InMemoryDocumentStore:
     def fail(self, project: ProjectName, document_id: int, error: str) -> None:
         self._update(project, document_id, status=DocumentStatus.FAILED, error=error)
 
+    def delete(self, project: ProjectName, document_id: int) -> DocumentFileName:
+        current = self.get(project, document_id)
+        if current is None:
+            raise DocumentNotFoundError(document_id)
+        if current.status is DocumentStatus.IMPORTING:
+            raise DocumentIsImportingError(current.file_name)
+        self.stored_fragments.pop((project, document_id), None)
+        self.stored_json.pop((project, document_id), None)
+        self.documents[project].remove(current)
+        return current.file_name
+
 
 class InMemoryDocumentFiles:
     def __init__(self) -> None:
         self.files: dict[tuple[ProjectName, DocumentFileName], bytes] = {}
+        self.stuck: set[DocumentFileName] = set()  # files that cannot be removed
 
     def exists(self, project: ProjectName, file_name: DocumentFileName) -> bool:
         return (project, file_name) in self.files
@@ -178,6 +204,11 @@ class InMemoryDocumentFiles:
 
     def read(self, project: ProjectName, file_name: DocumentFileName) -> bytes:
         return self.files[(project, file_name)]
+
+    def remove(self, project: ProjectName, file_name: DocumentFileName) -> None:
+        if file_name in self.stuck:
+            raise DocumentFileNotRemovedError(file_name)
+        self.files.pop((project, file_name), None)
 
 
 SAMPLE_DOCLING_JSON = '{"schema_name": "DoclingDocument", "texts": []}'

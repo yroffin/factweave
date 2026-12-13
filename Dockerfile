@@ -12,9 +12,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src/ src/
+COPY profiles/ profiles/
 ENV PYTHONPATH=/app/src \
     PYTHONUNBUFFERED=1 \
-    PROJECTS_DIR=/data/projects
+    PROJECTS_DIR=/data/projects \
+    PROFILES_DIR=/app/profiles
 
 RUN mkdir -p /data/projects && chown app:app /data/projects
 USER app

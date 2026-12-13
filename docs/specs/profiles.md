@@ -1,0 +1,77 @@
+# Spec: Business profiles
+
+A profile says what an MCP client may write for one kind of document file: the
+vocabularies, the entity types with their attributes, the relation types and the
+checks. `profiles/tender.yaml` (French public tenders) is the first one. Keys are
+English; French domain terms appear only as vocabulary values (ADR 0001).
+
+## Storage and loading
+- Profiles are the `*.yaml` files of the folder `PROFILES_DIR` (see configuration.md);
+  other files are ignored. The Docker image holds `profiles/` in `/app/profiles`.
+- Every profile is loaded once, when `core` starts. `core` refuses to start when:
+  - `PROFILES_DIR` is not a folder;
+  - a file cannot be read or is not valid YAML;
+  - a profile breaks one of the rules below;
+  - two files define the same profile name.
+  The error names the file and, one per line, each faulty key as a dotted path
+  (`entity_types.lot.attributes.number.type: unknown attribute type 'strin', ...`).
+- A profile is named by its `profile` key.
+
+## File format
+| Key              | Content                                                          |
+|------------------|------------------------------------------------------------------|
+| `profile`        | Profile name (required)                                          |
+| `version`        | Integer (required)                                               |
+| `description`    | Text (required)                                                  |
+| `vocabularies`   | Name -> list of allowed values (at least one)                    |
+| `entity_types`   | Name -> `description` (optional) and `attributes` (required)     |
+| `relation_types` | Name -> `source` (one entity type or a list) and `target` (one)  |
+| `checks`         | List of `id`, `severity` (`info`, `warning`, `error`), `description` |
+
+An attribute is `{type, required (default false), vocab}`. Unknown keys are refused
+at every level.
+
+Rules checked at load:
+- `type` is one of the attribute types below;
+- an `enum` attribute has a `vocab` naming an existing vocabulary; no other type takes
+  a `vocab`;
+- a profile using `money` defines the vocabulary `tax_basis`; one using `duration`
+  defines `duration_unit`;
+- a relation's sources and target are declared entity types;
+- check ids are unique.
+
+## Attribute types
+| Type              | A valid value                                                  |
+|-------------------|----------------------------------------------------------------|
+| `string`, `text`  | A non-empty string                                             |
+| `int`             | An integer (not a boolean)                                     |
+| `bool`            | `true` or `false`                                              |
+| `date`            | A string `YYYY-MM-DD` naming a real date                       |
+| `datetime`        | An ISO 8601 string with a UTC offset (`+01:00` or `Z`)         |
+| `money`           | A number, 0 or more, with a unit from the vocabulary `tax_basis` (HT, TTC) |
+| `percent`         | A number from 0 to 100                                         |
+| `duration`        | A number, 0 or more, with a unit from the vocabulary `duration_unit` |
+| `enum`            | A value of its vocabulary, case-sensitive                      |
+| `list_of_strings` | A list of strings; written `list[string]` in the YAML file     |
+| `url`             | A string starting with `http://` or `https://`                 |
+| `email`           | A string `name@domain.tld`                                     |
+
+## Validating a fact
+A proposed fact names an entity type, an attribute, a value and an optional unit.
+Validation returns every error found, each with the faulty `field`, a `message` and,
+when the accepted values form a closed list, the `allowed` values:
+
+| Field         | Error                                                          |
+|---------------|----------------------------------------------------------------|
+| `entity_type` | Unknown entity type; allowed: the profile's entity types. Nothing else is checked. |
+| `attribute`   | Attribute not declared for that type; allowed: its attributes. Nothing else is checked. |
+| `value`       | Missing value, or a value not valid for the type (table above); for an enum, allowed: its vocabulary |
+| `unit`        | `money` or `duration` without a unit of its vocabulary (allowed: that vocabulary); a unit given for another type |
+
+## Validating a relation
+A relation names a relation type, a source entity type and a target entity type.
+Errors: `relation_type` unknown (allowed: the profile's relation types) and nothing
+else checked; `source_type` not among the relation's sources; `target_type` not its
+target.
+
+Validation is not exposed yet: `facts_propose` will use it.

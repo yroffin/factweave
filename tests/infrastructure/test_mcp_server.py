@@ -22,6 +22,7 @@ pytestmark = pytest.mark.anyio
 
 BASE_URL = "http://localhost:9000"
 DEMO = ProjectName("demo")
+PROFILES = Path(__file__).resolve().parents[2] / "profiles"
 NOW = datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
 
 
@@ -59,6 +60,7 @@ class McpWorld:
 async def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[McpWorld]:
     monkeypatch.chdir(tmp_path)  # no .env from the repository
     monkeypatch.setenv("PROJECTS_DIR", str(tmp_path / "projects"))
+    monkeypatch.setenv("PROFILES_DIR", str(PROFILES))
     with nicegui_reset_globals():  # NiceGUI's app is global: UI tests may have started it
         app = build_app()
         async with (
@@ -81,6 +83,8 @@ async def test_lists_exactly_the_read_tools(world: McpWorld) -> None:
         "document_outline",
         "documents_list",
         "fragments_read",
+        "profile_read",
+        "profiles_list",
         "projects_list",
     ]
     assert all(t.annotations and t.annotations.read_only_hint for t in tools)
@@ -260,3 +264,35 @@ async def test_the_ui_still_answers_with_mcp_mounted(world: McpWorld) -> None:
     world.project("demo")
     assert (await world.http.get("/")).status_code == 200
     assert (await world.http.get("/projects/demo")).status_code == 200
+
+
+async def test_profiles_list(world: McpWorld) -> None:
+    [tender] = await world.call("profiles_list")
+    assert tender["name"] == "tender"
+    assert tender["description"].startswith("French public procurement files")
+
+
+async def test_profile_read(world: McpWorld) -> None:
+    profile = await world.call("profile_read", name="tender")
+    assert profile["name"] == "tender"
+    assert len(profile["entity_types"]) == 12
+    assert len(profile["relation_types"]) == 14
+    assert profile["vocabularies"]["tax_basis"] == ["HT", "TTC"]
+    consultation = next(e for e in profile["entity_types"] if e["name"] == "consultation")
+    assert {
+        "name": "procedure",
+        "type": "enum",
+        "required": False,
+        "vocab": "procedure",
+    } in consultation["attributes"]
+    assert {"name": "HAS_LOT", "sources": ["consultation"], "target": "lot"} in profile[
+        "relation_types"
+    ]
+    assert profile["checks"][0] == {
+        "id": "weights_sum_to_100",
+        "description": "Top-level criterion weights must sum to 100 %.",
+    }
+
+
+async def test_profile_read_unknown(world: McpWorld) -> None:
+    assert "Profile nope not found" in await world.error("profile_read", name="nope")

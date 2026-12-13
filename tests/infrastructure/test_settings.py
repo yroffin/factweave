@@ -73,3 +73,11 @@ def test_invalid_import_timeout_stops_startup_naming_the_variable(
     monkeypatch.setenv("IMPORT_TIMEOUT_MIN", value)
     with pytest.raises(ValidationError, match="import_timeout_min"):
         Settings()
+
+
+def test_profiles_dir_defaults_and_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PROFILES_DIR", raising=False)
+    assert Settings().profiles_dir == Path("./profiles")
+    monkeypatch.setenv("PROFILES_DIR", "/app/profiles")
+    assert Settings().profiles_dir == Path("/app/profiles")

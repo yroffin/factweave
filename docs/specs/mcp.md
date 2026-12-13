@@ -10,14 +10,15 @@ model (ADR 0001). Every tool is read-only.
 - Only requests with a localhost `Host` header (`localhost:<port>`, `127.0.0.1:<port>`,
   `[::1]:<port>`) are accepted; any other host gets HTTP 421.
 - No authentication.
-- Stateless (ADR 0005): no MCP session state; every tool but `projects_list` names its
-  project in a `project` argument.
+- Stateless (ADR 0005): no MCP session state; every tool but `projects_list`,
+  `profiles_list` and `profile_read` names its project in a `project` argument.
 
 ## Errors
 A failed call is an MCP tool error (`isError: true`) whose text is
 `Error executing tool <tool>: <message>`. Messages:
 - `Project <name> not found`: no project with that name, or an invalid name;
 - `Document <id> not found`: no document with that id in the project;
+- `Profile <name> not found`: no profile with that name;
 - `limit: must be between 1 and 50, got <n>`, `offset: must be 0 or more, got <n>`.
 
 ## Tools
@@ -77,3 +78,19 @@ longer than 100 000 characters is returned alone, its text cut at 100 000 charac
 with `truncated: true`. The rest of a cut text cannot be read over MCP.
 
 A document `importing` or `failed` has no fragment: `total` is 0.
+
+### `profiles_list()`
+The profiles (see profiles.md), sorted by name: each with `name` and `description`.
+
+### `profile_read(name)`
+One profile, to know what may be extracted:
+
+| Field            | Content                                                        |
+|------------------|----------------------------------------------------------------|
+| `name`, `version`, `description` | As in the profile file                         |
+| `vocabularies`   | Vocabulary name -> its values                                  |
+| `entity_types`   | Each with `name`, `description` (`null` if none) and `attributes`: `name`, `type` (attribute type of profiles.md, `list_of_strings` for `list[string]`), `required`, `vocab` (`null` unless enum) |
+| `relation_types` | Each with `name`, `sources` (list) and `target`                |
+| `checks`         | Each with `id` and `description`                               |
+
+Everything is in file order.

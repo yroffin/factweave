@@ -17,6 +17,7 @@ from factweave.application.documents import (
     UploadDocument,
 )
 from factweave.application.locks import ProjectLocks
+from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.progress import ImportProgressBoard
 from factweave.application.projects import (
     CreateProject,
@@ -36,10 +37,12 @@ from factweave.infrastructure.web.document_page import DocumentPage, DocumentPag
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.word_normalization import WordNormalizingConverter
+from factweave.infrastructure.yaml_profiles import YamlProfileRepository
 
 
 def build_app() -> FastAPI:
     settings = Settings()
+    profiles = YamlProfileRepository(settings.profiles_dir)  # a broken profile stops core
     projects = FileSystemProjectRepository(settings.projects_dir)
     store = SqliteDocumentStore(settings.projects_dir)
     files = FileSystemDocumentFiles(settings.projects_dir)
@@ -82,6 +85,8 @@ def build_app() -> FastAPI:
             list_documents=ListDocuments(store),
             outline_document=OutlineDocument(store),
             read_fragments=ReadFragments(store),
+            list_profiles=ListProfiles(profiles),
+            get_profile=GetProfile(profiles),
         )
     )
     return create_app(

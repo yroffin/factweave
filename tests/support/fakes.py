@@ -24,6 +24,16 @@ from factweave.domain.documents import (
     ImportDurations,
     StoredFragment,
 )
+from factweave.domain.profiles import (
+    AttributeKind,
+    AttributeSpec,
+    CheckSpec,
+    EntityType,
+    Profile,
+    ProfileNotFoundError,
+    RelationType,
+    Vocabulary,
+)
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 
 
@@ -287,3 +297,74 @@ __all__ = [
     "ManualClock",
     "sample_fragments",
 ]
+
+
+def sample_profile(name: str = "tender", description: str = "Public tenders.") -> Profile:
+    """A small profile shaped like profiles/tender.yaml."""
+    k = AttributeKind
+    return Profile(
+        name=name,
+        version=1,
+        description=description,
+        vocabularies=(
+            Vocabulary("procedure", ("MAPA", "OPEN_TENDER", "OTHER")),
+            Vocabulary("tax_basis", ("HT", "TTC")),
+            Vocabulary("duration_unit", ("days", "months")),
+            Vocabulary("milestone_kind", ("submission_deadline", "questions_deadline")),
+        ),
+        entity_types=(
+            EntityType(
+                "consultation",
+                "The tender itself.",
+                (
+                    AttributeSpec("buyer", k.STRING, required=True),
+                    AttributeSpec("title", k.TEXT, required=True),
+                    AttributeSpec("cpv_codes", k.LIST_OF_STRINGS),
+                    AttributeSpec("procedure", k.ENUM, vocab="procedure"),
+                    AttributeSpec("estimated_amount", k.MONEY),
+                    AttributeSpec("is_split_into_lots", k.BOOL),
+                    AttributeSpec("offer_validity", k.DURATION),
+                ),
+            ),
+            EntityType("lot", None, (AttributeSpec("number", k.STRING, required=True),)),
+            EntityType(
+                "milestone",
+                None,
+                (
+                    AttributeSpec("kind", k.ENUM, required=True, vocab="milestone_kind"),
+                    AttributeSpec("at", k.DATETIME),
+                    AttributeSpec("date", k.DATE),
+                ),
+            ),
+            EntityType(
+                "criterion",
+                None,
+                (AttributeSpec("weight", k.PERCENT), AttributeSpec("points", k.INT)),
+            ),
+            EntityType("required_document", None, (AttributeSpec("name", k.STRING),)),
+            EntityType(
+                "submission",
+                None,
+                (AttributeSpec("platform_url", k.URL), AttributeSpec("email", k.EMAIL)),
+            ),
+        ),
+        relation_types=(
+            RelationType("HAS_LOT", ("consultation",), "lot"),
+            RelationType("HAS_MILESTONE", ("consultation", "lot"), "milestone"),
+            RelationType("EVALUATES", ("criterion",), "required_document"),
+        ),
+        checks=(CheckSpec("deadline_order", "error", "Questions before submission."),),
+    )
+
+
+class InMemoryProfileRepository:
+    def __init__(self, *profiles: Profile) -> None:
+        self._profiles = {profile.name: profile for profile in profiles}
+
+    def get(self, name: str) -> Profile:
+        if name not in self._profiles:
+            raise ProfileNotFoundError(name)
+        return self._profiles[name]
+
+    def names(self) -> list[str]:
+        return sorted(self._profiles)

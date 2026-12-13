@@ -1,0 +1,213 @@
+"""Profiles read from YAML files (spec: docs/specs/profiles.md).
+
+Every `*.yaml` file of the folder is parsed and validated once, when the repository is
+built: a broken profile raises ProfileLoadError naming the file and the faulty key, so
+`core` does not start with it.
+"""
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ValidationError as PydanticValidationError
+
+from factweave.domain.profiles import (
+    DURATION_UNIT_VOCABULARY,
+    TAX_BASIS_VOCABULARY,
+    AttributeKind,
+    AttributeSpec,
+    CheckSpec,
+    EntityType,
+    Profile,
+    ProfileNotFoundError,
+    RelationType,
+    Vocabulary,
+)
+
+_KINDS: dict[str, AttributeKind] = {kind.value: kind for kind in AttributeKind} | {
+    "list[string]": AttributeKind.LIST_OF_STRINGS
+}
+_UNIT_VOCABULARIES = {
+    AttributeKind.MONEY: TAX_BASIS_VOCABULARY,
+    AttributeKind.DURATION: DURATION_UNIT_VOCABULARY,
+}
+
+
+class ProfileLoadError(Exception):
+    """A profile file cannot be loaded; the message names the file and the faulty keys."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class _AttributeModel(_Strict):
+    type: str
+    required: bool = False
+    vocab: str | None = None
+
+
+class _EntityTypeModel(_Strict):
+    description: str | None = None
+    attributes: dict[str, _AttributeModel] = Field(default_factory=dict)
+
+
+class _RelationTypeModel(_Strict):
+    source: str | list[str]
+    target: str
+
+
+class _CheckModel(_Strict):
+    id: str
+    severity: Literal["info", "warning", "error"]
+    description: str
+
+
+class _ProfileModel(_Strict):
+    profile: str
+    version: int
+    description: str
+    vocabularies: dict[str, list[str]] = Field(default_factory=dict)
+    entity_types: dict[str, _EntityTypeModel]
+    relation_types: dict[str, _RelationTypeModel] = Field(default_factory=dict)
+    checks: list[_CheckModel] = Field(default_factory=list)
+
+
+def _consistency_errors(model: _ProfileModel) -> list[str]:
+    """`key: message` for every reference the schema alone cannot check."""
+    errors: list[str] = []
+    for name, values in model.vocabularies.items():
+        if not values:
+            errors.append(f"vocabularies.{name}: a vocabulary needs at least one value")
+    for entity_name, entity in model.entity_types.items():
+        for attribute_name, attribute in entity.attributes.items():
+            key = f"entity_types.{entity_name}.attributes.{attribute_name}"
+            kind = _KINDS.get(attribute.type)
+            if kind is None:
+                errors.append(
+                    f"{key}.type: unknown attribute type {attribute.type!r}, "
+                    f"expected one of {', '.join(_KINDS)}"
+                )
+                continue
+            if kind is AttributeKind.ENUM:
+                if attribute.vocab is None:
+                    errors.append(f"{key}.vocab: an enum attribute needs a vocab")
+                elif attribute.vocab not in model.vocabularies:
+                    errors.append(f"{key}.vocab: unknown vocabulary {attribute.vocab!r}")
+            elif attribute.vocab is not None:
+                errors.append(f"{key}.vocab: only an enum attribute takes a vocab")
+            unit_vocabulary = _UNIT_VOCABULARIES.get(kind)
+            if unit_vocabulary is not None and unit_vocabulary not in model.vocabularies:
+                errors.append(
+                    f"{key}.type: {kind} needs the vocabulary {unit_vocabulary} for its unit"
+                )
+    for relation_name, relation in model.relation_types.items():
+        sources = [relation.source] if isinstance(relation.source, str) else relation.source
+        if not sources:
+            errors.append(f"relation_types.{relation_name}.source: needs at least one type")
+        for source in sources:
+            if source not in model.entity_types:
+                errors.append(
+                    f"relation_types.{relation_name}.source: unknown entity type {source!r}"
+                )
+        if relation.target not in model.entity_types:
+            errors.append(
+                f"relation_types.{relation_name}.target: unknown entity type {relation.target!r}"
+            )
+    seen: set[str] = set()
+    for index, check in enumerate(model.checks):
+        if check.id in seen:
+            errors.append(f"checks.{index}.id: duplicate check id {check.id!r}")
+        seen.add(check.id)
+    return errors
+
+
+def _to_domain(model: _ProfileModel) -> Profile:
+    return Profile(
+        name=model.profile,
+        version=model.version,
+        description=model.description.strip(),
+        vocabularies=tuple(
+            Vocabulary(name, tuple(values)) for name, values in model.vocabularies.items()
+        ),
+        entity_types=tuple(
+            EntityType(
+                name=entity_name,
+                description=entity.description,
+                attributes=tuple(
+                    AttributeSpec(
+                        name=attribute_name,
+                        kind=_KINDS[attribute.type],
+                        required=attribute.required,
+                        vocab=attribute.vocab,
+                    )
+                    for attribute_name, attribute in entity.attributes.items()
+                ),
+            )
+            for entity_name, entity in model.entity_types.items()
+        ),
+        relation_types=tuple(
+            RelationType(
+                name=relation_name,
+                sources=(
+                    (relation.source,)
+                    if isinstance(relation.source, str)
+                    else tuple(relation.source)
+                ),
+                target=relation.target,
+            )
+            for relation_name, relation in model.relation_types.items()
+        ),
+        checks=tuple(
+            CheckSpec(check.id, check.severity, check.description) for check in model.checks
+        ),
+    )
+
+
+def load_profile(path: Path) -> Profile:
+    """Parse and validate one profile file. Raises ProfileLoadError."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        raise ProfileLoadError(f"{path}: cannot be read: {error}") from error
+    try:
+        model = _ProfileModel.model_validate(data)
+    except PydanticValidationError as error:
+        lines = [
+            f"{'.'.join(str(part) for part in detail['loc']) or '<root>'}: {detail['msg']}"
+            for detail in error.errors()
+        ]
+        raise ProfileLoadError(f"{path}:\n" + "\n".join(lines)) from error
+    errors = _consistency_errors(model)
+    if errors:
+        raise ProfileLoadError(f"{path}:\n" + "\n".join(errors))
+    return _to_domain(model)
+
+
+class YamlProfileRepository:
+    """The profiles of a folder, loaded once. Raises ProfileLoadError when built."""
+
+    def __init__(self, profiles_dir: Path) -> None:
+        if not profiles_dir.is_dir():
+            raise ProfileLoadError(f"PROFILES_DIR {profiles_dir} is not a folder")
+        self._profiles: dict[str, Profile] = {}
+        sources: dict[str, Path] = {}
+        for path in sorted(profiles_dir.glob("*.yaml")):
+            profile = load_profile(path)
+            if profile.name in sources:
+                raise ProfileLoadError(
+                    f"{path}: profile: {profile.name!r} is already defined by "
+                    f"{sources[profile.name]}"
+                )
+            sources[profile.name] = path
+            self._profiles[profile.name] = profile
+
+    def get(self, name: str) -> Profile:
+        profile = self._profiles.get(name)
+        if profile is None:
+            raise ProfileNotFoundError(name)
+        return profile
+
+    def names(self) -> list[str]:
+        return sorted(self._profiles)

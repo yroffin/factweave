@@ -1,5 +1,6 @@
-# Only requirements.txt and src/ are needed to build core.
+# Only requirements.txt, src/ and profiles/ are needed to build core.
 *
 !requirements.txt
 !src/
+!profiles/
 **/__pycache__

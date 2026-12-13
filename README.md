@@ -53,6 +53,7 @@ requirements.txt       <- generated from uv.lock, used by the Dockerfile; never 
 docker-compose.yml     <- services `core` and `ingest`
 ingest/Dockerfile      <- official docling-serve image plus the chunker's tokenizer
 Dockerfile             <- image of `core` (pip install -r requirements.txt)
+profiles/              <- business profiles (tender.yaml), loaded at startup
 src/factweave/         <- domain, application, infrastructure, main.py (ADR 0002)
 tests/                 <- one folder per layer, plus architecture/ and support/ (fakes)
 .env.example           <- every environment variable, with defaults or CHANGE_ME
@@ -61,6 +62,7 @@ docs/
     configuration.md
     documents.md
     mcp.md
+    profiles.md
     projects.md
     ui.md
   decisions/           <- short ADRs, never edited, only superseded

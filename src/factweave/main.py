@@ -51,6 +51,7 @@ from factweave.infrastructure.web.document_page import DocumentPage, DocumentPag
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
+from factweave.infrastructure.web.tools_page import ToolsPage
 from factweave.infrastructure.word_normalization import WordNormalizingConverter
 from factweave.infrastructure.yaml_profiles import YamlProfileRepository
 
@@ -123,8 +124,9 @@ def build_app() -> FastAPI:
             list_facts=ListFacts(facts, profiles),
         )
     )
+    tools_page = ToolsPage(mcp)
     return create_app(
-        Shell(home_page, project_page, document_page, facts_page),
+        Shell(home_page, project_page, document_page, facts_page, tools_page),
         mcp,
         on_startup=lambda: (
             PurgeDeletedProjects(projects).execute(),

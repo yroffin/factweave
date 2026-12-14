@@ -14,9 +14,10 @@ projects, their documents, and reviews extracted facts.
 
 ## Layout
 Every page shares:
-- a header with the application name `factweave`, linking to the home page;
+- a header with the application name `factweave`, linking to the home page, and a
+  `Tools` link to `/tools`;
 - a content area, routed in the browser (`/`, `/projects/<name>`,
-  `/projects/<name>/documents/<id>` and `/projects/<name>/facts`).
+  `/projects/<name>/documents/<id>`, `/projects/<name>/facts` and `/tools`).
 
 ## Home page (`/`)
 
@@ -192,6 +193,21 @@ Outside `input`, `select` and `textarea` fields:
 - `v`: validate the selected `proposed` fact;
 - `r`: reject the selected `proposed` fact without opening the note dialog.
 - Pressing `v` or `r` on a fact already reviewed notifies to undo it first.
+
+## Tools page (`/tools`)
+A Swagger-like explorer over the MCP tools exposed by `core`, running every call
+through an in-memory MCP client session (`factweave-explorer`) with no AI involved
+(ADR 0001).
+- Left sidebar: every tool returned by `MCPServer.list_tools()`, with a `read-only` or
+  `writes` badge from its annotations.
+- Right workspace for the selected tool:
+  - tool name, `read-only` / `writes` badge, exact tool description, and a write warning
+    when the tool is not read-only (`facts_propose`);
+  - arguments in `Form` mode (fields generated from `input_schema`, with existing
+    project names offered for `project`) or `JSON` mode (raw JSON arguments);
+  - `Execute` runs the call without blocking the NiceGUI event loop and displays `OK` or
+    `Error`, the duration in ms, and the structured JSON tree (or error text);
+  - a closed `Schemas` panel showing `input_schema` and `output_schema`.
 
 ## Configuration
 - `PROJECTS_DIR` (default `./projects`), `MAX_UPLOAD_MB` (default `100`) and

@@ -19,6 +19,7 @@ from factweave.application.documents import (
 )
 from factweave.application.facts import ListFacts, ProposeFacts, ReadFactsOverview
 from factweave.application.locks import ProjectLocks
+from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.progress import ImportProgressBoard
 from factweave.application.projects import CreateProject, DeleteProject, ListProjects
 from factweave.application.reading import (
@@ -26,6 +27,7 @@ from factweave.application.reading import (
     LocateFragment,
     OutlineDocument,
     ReadFragments,
+    SearchFragments,
 )
 from factweave.application.review import (
     ResolveConflict,
@@ -35,6 +37,7 @@ from factweave.application.review import (
 )
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
+from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.infrastructure.web.app import Shell
@@ -42,6 +45,7 @@ from factweave.infrastructure.web.document_page import DocumentPage, DocumentPag
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
+from factweave.infrastructure.web.tools_page import ToolsPage
 from factweave.infrastructure.yaml_profiles import YamlProfileRepository
 
 PROFILES = Path(__file__).resolve().parents[2] / "profiles"
@@ -116,14 +120,31 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 list_documents=ListDocuments(store),
             )
         )
+        propose = ProposeFacts(profiles, facts, clock, locks)
+        mcp = create_mcp_server(
+            McpUseCases(
+                list_projects=ListProjects(projects),
+                open_project=OpenProject(projects),
+                list_documents=ListDocuments(store),
+                outline_document=OutlineDocument(store),
+                read_fragments=ReadFragments(store),
+                search_fragments=SearchFragments(store),
+                get_fragments=GetFragments(store),
+                list_profiles=ListProfiles(profiles),
+                get_profile=GetProfile(profiles),
+                propose_facts=propose,
+                list_facts=ListFacts(facts, profiles),
+            )
+        )
+        tools_page = ToolsPage(mcp)
         return UiWorld(
             tmp_path,
-            Shell(home, project_page, document_page, facts_page),
+            Shell(home, project_page, document_page, facts_page, tools_page),
             converter,
             store,
             clock,
             facts,
-            ProposeFacts(profiles, facts, clock, locks),
+            propose,
         )
 
     return make

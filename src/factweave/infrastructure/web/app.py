@@ -13,6 +13,7 @@ from factweave.infrastructure.web.facts_page import FactsPage
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
 from factweave.infrastructure.web.theme import apply_theme
+from factweave.infrastructure.web.tools_page import ToolsPage
 
 
 class Shell:
@@ -24,11 +25,13 @@ class Shell:
         project_page: ProjectPage,
         document_page: DocumentPage,
         facts_page: FactsPage,
+        tools_page: ToolsPage,
     ) -> None:
         self._home_page = home_page
         self._project_page = project_page
         self._document_page = document_page
         self._facts_page = facts_page
+        self._tools_page = tools_page
 
     def render(self) -> None:
         apply_theme()
@@ -37,18 +40,23 @@ class Shell:
                 "bg-slate-900 text-white border-b border-slate-800 "
                 "px-6 py-3 shadow-none items-center"
             ),
-            ui.row().classes("w-full max-w-screen-2xl mx-auto items-center gap-2.5"),
+            ui.row().classes("w-full max-w-screen-2xl mx-auto items-center justify-between"),
         ):
-            ui.icon("hub", size="sm").classes("text-indigo-400")
-            ui.link("factweave", "/").classes(
-                "text-white text-lg font-semibold tracking-tight no-underline"
-            )
+            with ui.row().classes("items-center gap-2.5"):
+                ui.icon("hub", size="sm").classes("text-indigo-400")
+                ui.link("factweave", "/").classes(
+                    "text-white text-lg font-semibold tracking-tight no-underline"
+                )
+            ui.link("Tools", "/tools").classes(
+                "text-sm font-medium text-slate-300 hover:text-white no-underline"
+            ).mark("nav-tools")
         ui.sub_pages(
             {
                 "/": self._home_page.render,
                 "/projects/{name}": self._project_page.render,
                 "/projects/{name}/documents/{document_id}": self._document_page.render,
                 "/projects/{name}/facts": self._facts_page.render,
+                "/tools": self._tools_page.render,
             }
         )
 

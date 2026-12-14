@@ -27,12 +27,55 @@ uv run uvicorn factweave.main:build_app --factory --reload --port 9000
 
 ### Connect an MCP client
 
-`core` serves read-only MCP tools on http://localhost:9000/mcp (streamable HTTP, no
-authentication, localhost only; see docs/specs/mcp.md). For example with Claude Code:
+`core` serves its MCP tools on http://localhost:9000/mcp (streamable HTTP, no
+authentication, localhost only; see `docs/specs/mcp.md`). Every tool is read-only
+except `facts_propose`, which writes `proposed` facts.
+
+For example with Claude Code:
 
 ```sh
 claude mcp add --transport http factweave http://localhost:9000/mcp
 ```
+
+Or with Antigravity in `~/.gemini/config/mcp_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "factweave": {
+      "url": "http://localhost:9000/mcp"
+    }
+  }
+}
+```
+
+You can also inspect and test every MCP tool interactively from the UI at
+http://localhost:9000/tools.
+
+### Example: extract facts with an MCP agent
+
+1. Open http://localhost:9000, create a project (e.g. `vigy`), and upload its documents
+   until their status is `imported`.
+2. Ask your MCP-connected agent (Antigravity, Claude Code, etc.) to run the analysis:
+
+   > Analyze project `vigy` using the `factweave` MCP tools and the `tender` profile.
+   > Follow the profile `method`, check already stored facts and any rejection notes,
+   > locate relevant fragments via outlines and search, and store the extracted
+   > entities, facts and relations with `facts_propose` (each citing its `fragment_id`).
+
+3. Behind the scenes, the agent calls the MCP tools in sequence:
+   - `documents_list(project="vigy")` and `profile_read(name="tender")` to inspect the
+     imported files and extraction rules;
+   - `facts_list(project="vigy")` to see what is already stored (and any `review_note`
+     from previous rejections);
+   - `document_outline`, `fragments_search`, and `fragments_get` / `fragments_read` to
+     read only the relevant sections;
+   - `facts_propose(project="vigy", profile="tender", ...)` to store everything as
+     `proposed` (all-or-nothing, returning line-by-line errors if anything violates the
+     profile).
+4. Review and validate the proposed facts in the UI on
+   http://localhost:9000/projects/vigy/facts (human validation is never exposed over
+   MCP).
 
 ### Quality gate and hooks
 

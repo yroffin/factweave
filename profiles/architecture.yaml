@@ -1,0 +1,200 @@
+# Profile "architecture": what an MCP client may write for an IT architecture file
+# (DAT, CMDB extract, flow matrix, meeting minutes, hosting SLA). Keys are English;
+# French wording stays in values and raw_text.
+profile: architecture
+version: 1
+description: >
+  IT architecture files of one application: technical architecture document (DAT),
+  server inventory (CMDB), network flow matrix, steering committee minutes, hosting
+  contract SLA. Every fact must cite the fragment it comes from.
+
+method:
+  - Never guess. Leave out an attribute the documents do not state.
+  - Write one entity per thing per document that describes it (srv-odb-p01 in the DAT and srv-odb-p01 in the CMDB are two server entities, same hostname). The checks compare them.
+  - Hostnames, component and environment names are written exactly as in the documents, lower case kept.
+  - Memory and disk sizes are integers in GB ("64 Go" is 64). Versions are strings ("14", "16.4").
+  - Durations take their unit ("4 heures" is 4 hours, "30 jours" is 30 days). Availability is a percent ("99,95 %" is 99.95).
+  - A flow with several sources or destinations listed in one row is one flow entity, with one CONNECTS_FROM / CONNECTS_TO relation per server named.
+  - A decision of minutes is a decision entity; link it to each server, component, flow, service level or person it changes (CONCERNS_SERVER, CONCERNS_COMPONENT...).
+  - Every source_document entity gets its date. Later documents may supersede earlier ones; never assume which one is right.
+  - Report every contradiction, missing element, stale value after a decision, rule violation and copy-paste from another project as an issue, with one evidence fact per fragment involved.
+  - Search (fragments_search) before reading a whole document.
+
+vocabularies:
+  document_kind: [DAT, CMDB_EXTRACT, FLOW_MATRIX, MINUTES, SLA, OTHER]
+  environment_kind: [production, preproduction, staging, test, development, other]
+  server_status: [in_service, planned, decommissioned, unknown]
+  flow_status: [active, planned, closed, unknown]
+  decision_status: [decided, done, open, cancelled]
+  person_role: [product_owner, architect, security_officer, operations_manager, sponsor, other]
+  service_level_kind: [availability, rto, rpo, backup_retention, backup_frequency, incident_response, other]
+  duration_unit: [minutes, hours, days, weeks, months, years]
+  tax_basis: [HT, TTC, NET_OF_VAT, NOT_STATED]
+  alert_severity: [info, warning, error]
+  issue_kind:
+    [contradiction, missing_element, stale_after_decision, rule_violation,
+     end_of_life, copy_paste, ambiguity, other]
+
+entity_types:
+  application:
+    description: The application the file is about (one per project in practice).
+    attributes:
+      name: {type: string, required: true}
+      organisation: {type: string}
+      description: {type: text}
+      go_live: {type: date}
+
+  source_document:
+    description: One document of the file, as it describes itself (title, version, date).
+    attributes:
+      kind: {type: enum, vocab: document_kind, required: true}
+      title: {type: text, required: true}
+      version: {type: string}
+      date: {type: date}
+      author: {type: string}
+
+  component:
+    description: A software building block (web server, runtime, database, bus, batch).
+    attributes:
+      name: {type: string, required: true}
+      role: {type: text}
+      technology: {type: string}
+      version: {type: string}
+      shared: {type: bool}          # operated by another team for several applications
+
+  environment:
+    attributes:
+      name: {type: string, required: true}
+      kind: {type: enum, vocab: environment_kind, required: true}
+      network_range: {type: string}  # CIDR
+      server_count: {type: int}      # as stated in the text, not counted
+      in_sla_scope: {type: bool}
+
+  network_zone:
+    attributes:
+      name: {type: string, required: true}
+      network_range: {type: string}
+      rule: {type: text}             # what may enter or leave the zone
+      allowed_targets: {type: "list[string]"}
+
+  server:
+    description: A server as one document describes it.
+    attributes:
+      hostname: {type: string, required: true}
+      environment: {type: string}
+      role: {type: text}
+      os: {type: string}
+      os_version: {type: string}
+      vcpu: {type: int}
+      ram_gb: {type: int}
+      ip: {type: string}
+      zone: {type: string}
+      main_software: {type: string}
+      status: {type: enum, vocab: server_status}
+
+  flow:
+    description: A network flow (one row of a flow matrix, or one flow described in text).
+    attributes:
+      flow_id: {type: string}
+      description: {type: text, required: true}
+      source_zone: {type: string}
+      target_zone: {type: string}
+      target_name: {type: string}   # when the target is not a server (Internet, partner API, cluster)
+      port: {type: int}
+      protocol: {type: string}
+      encrypted: {type: bool}
+      status: {type: enum, vocab: flow_status}
+
+  service_level:
+    description: A service level commitment or target (availability, RTO, RPO, retention...).
+    attributes:
+      kind: {type: enum, vocab: service_level_kind, required: true}
+      label: {type: text}
+      percent_value: {type: percent}
+      duration_value: {type: duration}
+      scope: {type: text}            # hours covered, environments covered
+      penalty: {type: money}
+
+  decision:
+    description: A decision recorded in minutes.
+    attributes:
+      code: {type: string}
+      statement: {type: text, required: true}
+      owner: {type: string}
+      due_date: {type: date}
+      decided_on: {type: date}
+      status: {type: enum, vocab: decision_status}
+
+  person:
+    attributes:
+      name: {type: string, required: true}
+      role: {type: enum, vocab: person_role}
+      role_text: {type: text}
+      since: {type: date}
+      until: {type: date}
+
+  issue:
+    description: >
+      A problem found by reading the documents: contradiction, missing element, value
+      not updated after a decision, rule violation, end-of-life software, copy-paste.
+      Each evidence fact cites one fragment involved.
+    attributes:
+      kind: {type: enum, vocab: issue_kind, required: true}
+      summary: {type: text, required: true}
+      evidence: {type: text, many: true}
+      recommendation: {type: text}
+      severity: {type: enum, vocab: alert_severity}
+
+relation_types:
+  DESCRIBED_IN:   {source: [application, component, environment, network_zone, server, flow, service_level, decision], target: source_document}
+  HAS_COMPONENT:  {source: application, target: component}
+  HAS_ENVIRONMENT: {source: application, target: environment}
+  IN_ENVIRONMENT: {source: server, target: environment}
+  IN_ZONE:        {source: server, target: network_zone}
+  RUNS:           {source: server, target: component}
+  CONNECTS_FROM:  {source: flow, target: server}
+  CONNECTS_TO:    {source: flow, target: server}
+  HAS_SERVICE_LEVEL: {source: application, target: service_level}
+  OWNS:           {source: person, target: application}
+  DECIDED:        {source: decision, target: application}
+  CONCERNS_SERVER:        {source: decision, target: server}
+  CONCERNS_COMPONENT:     {source: decision, target: component}
+  CONCERNS_FLOW:          {source: decision, target: flow}
+  CONCERNS_SERVICE_LEVEL: {source: decision, target: service_level}
+  CONCERNS_PERSON:        {source: decision, target: person}
+  HAS_ISSUE:      {source: application, target: issue}
+
+checks:
+  - id: conflicting_values
+    severity: warning
+    description: Two non-rejected facts give different values for the same attribute of the same entity.
+  - id: server_attribute_mismatch
+    severity: warning
+    description: Two server entities with the same hostname (from different documents) disagree on ip, ram_gb, vcpu, os, os_version, zone, environment or status.
+  - id: server_missing_from_inventory
+    severity: warning
+    description: A hostname described in a DAT has no server entity described in a CMDB extract, or the reverse.
+  - id: stated_count_mismatch
+    severity: warning
+    description: An environment's server_count differs from the number of its servers described in the same document.
+  - id: ip_outside_environment_range
+    severity: error
+    description: A server's ip is outside the network_range of its environment.
+  - id: flow_breaks_zone_rule
+    severity: error
+    description: A flow goes from a zone to a zone that the source zone's allowed_targets does not list.
+  - id: unencrypted_flow
+    severity: warning
+    description: An active flow has encrypted false.
+  - id: flow_without_matrix_entry
+    severity: info
+    description: A flow described in a DAT matches no flow of the flow matrix (same target and port).
+  - id: service_level_mismatch
+    severity: warning
+    description: Two service_level entities of the same kind give different values (e.g. DAT vs SLA).
+  - id: decommissioned_still_in_service
+    severity: warning
+    description: A decision concerns a server as decommissioned before the date of a document that still shows it in service.
+  - id: end_of_life_os
+    severity: warning
+    description: A server runs an operating system listed as end of life (CentOS 7, RHEL 7, Windows Server 2012...).

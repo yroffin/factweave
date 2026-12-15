@@ -85,7 +85,8 @@
     "create": "Créer",
     "invalid_name": "Uniquement des lettres minuscules, des chiffres et -",
     "empty": "Aucun projet pour l'instant.",
-    "created": "Projet {name} créé"
+    "created": "Projet {name} créé",
+    "profile_required": "Choisissez un profil"
   },
   "project": {
     "documents": "Documents",
@@ -100,6 +101,22 @@
     "delete_document_title": "Supprimer {file_name} ?",
     "delete_document_text": "Ses fragments et le document converti seront aussi supprimés.",
     "document_deleted": "Document {file_name} supprimé"
+  },
+  "profile": {
+    "label": "Profil",
+    "none": "Pas encore de profil",
+    "select": "Profil",
+    "chosen": "Profil {profile} choisi",
+    "method": "Méthode",
+    "no_method": "Aucune règle d'extraction.",
+    "entity_types": {"one": "{count} type d'entité", "other": "{count} types d'entité"},
+    "relation_types": {"one": "{count} type de relation", "other": "{count} types de relation"},
+    "checks": {"one": "{count} contrôle", "other": "{count} contrôles"},
+    "attribute": "Attribut",
+    "type": "Type",
+    "required": "Obligatoire",
+    "implemented": "implémenté",
+    "not_implemented": "non implémenté"
   },
   "document": {
     "mode_all": "Tous les fragments",
@@ -252,6 +269,8 @@
     },
     "GraphReadOnlyError": "Le graphe est en lecture seule : les écritures sont refusées",
     "GraphQueryError": "Requête refusée par le moteur de graphe : {detail}",
-    "GraphRebuildError": "Échec de la reconstruction du graphe : {reason}"
+    "GraphRebuildError": "Échec de la reconstruction du graphe : {reason}",
+    "ProfileLockedError": "Le projet {project} a {count} entités : son profil ne peut plus changer",
+    "ProjectUnboundError": "Le projet {project} n'a pas de profil : choisissez-en un dans l'interface ou passez profile"
   }
 }

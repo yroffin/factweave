@@ -1,8 +1,12 @@
 """Use cases on projects."""
 
+from dataclasses import dataclass
+
 from factweave.application.locks import ProjectLocks
 from factweave.domain.documents import DocumentStatus, DocumentStore
+from factweave.domain.facts import FactStore, ProfileBinding, ProfileLockedError
 from factweave.domain.graph import GraphStore
+from factweave.domain.profiles import ProfileRepository
 from factweave.domain.projects import (
     ProjectAlreadyExistsError,
     ProjectImportingError,
@@ -22,21 +26,97 @@ class ListProjects:
         return sorted(self._repository.list_names())
 
 
-class CreateProject:
-    """Create a project from a raw name typed by a person.
+@dataclass(frozen=True)
+class ProjectSummary:
+    name: ProjectName
+    profile: ProfileBinding | None
+    """None while the project is bound to no profile."""
 
-    Raises InvalidProjectNameError or ProjectAlreadyExistsError; nothing is written then.
+
+class ListProjectSummaries:
+    """The projects, sorted by name, each with the profile it is bound to."""
+
+    def __init__(self, repository: ProjectRepository, facts: FactStore) -> None:
+        self._repository = repository
+        self._facts = facts
+
+    def execute(self) -> list[ProjectSummary]:
+        return [
+            ProjectSummary(name, self._facts.bound_profile(name))
+            for name in sorted(self._repository.list_names())
+        ]
+
+
+class CreateProject:
+    """Create a project from a raw name typed by a person, bound to a profile (its
+    database is created then).
+
+    Raises InvalidProjectNameError, ProjectAlreadyExistsError or ProfileNotFoundError;
+    nothing is written then.
     """
 
-    def __init__(self, repository: ProjectRepository) -> None:
+    def __init__(
+        self, repository: ProjectRepository, profiles: ProfileRepository, facts: FactStore
+    ) -> None:
         self._repository = repository
+        self._profiles = profiles
+        self._facts = facts
 
-    def execute(self, raw_name: str) -> ProjectName:
+    def execute(self, raw_name: str, profile_name: str) -> ProjectName:
         name = ProjectName(raw_name)
         if self._repository.exists(name):
             raise ProjectAlreadyExistsError(name)
+        profile = self._profiles.get(profile_name)
         self._repository.create(name)
+        self._facts.bind_profile(name, ProfileBinding(profile.name, profile.version))
         return name
+
+
+@dataclass(frozen=True)
+class ProjectProfile:
+    """The profile a project is bound to, and whether it may still change."""
+
+    binding: ProfileBinding | None
+    """None while the project is bound to no profile."""
+    entity_count: int
+
+    @property
+    def locked(self) -> bool:
+        """True once the project has an entity: its profile cannot change."""
+        return self.entity_count > 0
+
+
+class ReadProjectProfile:
+    """The profile of a project and its entity count."""
+
+    def __init__(self, facts: FactStore) -> None:
+        self._facts = facts
+
+    def execute(self, project: ProjectName) -> ProjectProfile:
+        return ProjectProfile(self._facts.bound_profile(project), self._facts.entity_count(project))
+
+
+class ChooseProfile:
+    """Bind a project to a profile chosen by a person, while it has no entity.
+
+    Raises ProfileNotFoundError or ProfileLockedError; nothing is written then. Holds
+    the project lock: no proposal can add an entity meanwhile.
+    """
+
+    def __init__(self, profiles: ProfileRepository, facts: FactStore, locks: ProjectLocks) -> None:
+        self._profiles = profiles
+        self._facts = facts
+        self._locks = locks
+
+    def execute(self, project: ProjectName, profile_name: str) -> ProfileBinding:
+        profile = self._profiles.get(profile_name)
+        binding = ProfileBinding(profile.name, profile.version)
+        with self._locks.hold(project):
+            count = self._facts.entity_count(project)
+            if count:
+                raise ProfileLockedError(project, count)
+            self._facts.bind_profile(project, binding)
+        return binding
 
 
 class DeleteProject:

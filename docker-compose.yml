@@ -5,6 +5,9 @@ services:
       - "127.0.0.1:9000:9000"   # UI (http://localhost:9000), localhost only
     volumes:
       - ./projects:/data/projects   # core is the ONLY service writing here
+      # Profiles read from the host: adding or editing one needs a restart of core, not
+      # a rebuild. The image keeps its own copy for runs without this mount.
+      - ./profiles:/app/profiles:ro
     environment:
       PROJECTS_DIR: /data/projects
       INGEST_URL: http://ingest:5001

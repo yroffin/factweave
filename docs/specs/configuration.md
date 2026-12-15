@@ -15,6 +15,10 @@ variable.
 
 - A variable with a default may be left unset: `core` starts with the default.
 - The Docker image sets `PROFILES_DIR` to `/app/profiles`, where it copies `profiles/`.
+- docker compose mounts the host's `./profiles` read-only on `/app/profiles` for
+  `core`, over the image's copy: adding or editing a profile needs a restart of `core`
+  (`docker compose restart core`), not a rebuild. The copy serves runs without the
+  mount.
 - docker compose sets `PROJECTS_DIR` (`/data/projects`) and `INGEST_URL`
   (`http://ingest:5001`) for the container; `MAX_UPLOAD_MB` and `IMPORT_TIMEOUT_MIN` keep their default.
 - A variable without a default is required: when it is missing, `core` stops at

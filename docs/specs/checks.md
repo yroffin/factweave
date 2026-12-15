@@ -7,13 +7,21 @@ remunerated in another. Checks read facts and relations and write only alerts.
 
 ## Checks of a profile
 - The checks are listed in the profile (`checks`: id, severity, description; see
-  profiles.md). Each check id maps to one implementation in `core`, by id.
-- A check of a profile with no implementation is logged once when `core` starts, as a
-  warning (`Check tender.unresolved_reference has no implementation: checks_run skips
-  it`), and never run. An implementation with no check in the profile is never run.
+  profiles.md).
+- Each implementation in `core` declares the profiles it serves. Implementations are
+  found by profile and check id: a check of a profile runs the implementation of that
+  id declared for that profile, or else the generic implementation of that id, which
+  serves every profile. Two profiles may so reuse a check id with different rules;
+  one never runs the code of another's.
+- In `core`, `conflicting_values` is generic; every other implemented check serves
+  `tender` only.
+- A check of a profile with no implementation for it is logged once per profile when
+  `core` starts, as a warning (`Check tender.unresolved_reference has no
+  implementation: checks_run skips it`), and never run; the run lists it as skipped.
+  An implementation with no check in the profile is never run.
 - A run uses the profile the project is bound to (facts.md, Profile of a project). A
-  project bound to no profile yet (no fact) runs nothing. When its profile is no longer
-  loaded, the run fails with `Profile <name> not found`.
+  project bound to no profile runs nothing. When its profile is no longer loaded, the
+  run fails with `Profile <name> not found`.
 
 ## What counts
 - Only facts and relations that are not `rejected` count, of entities that are not
@@ -42,8 +50,9 @@ the rule says otherwise. Below, `<…>` stands for the data.
 | `tax_basis_mismatch` | A price criterion is a criterion whose label (entity label, `label` or `scoring_formula`, value or raw text) contains the word `prix` or `price` (case and accents ignored). When one of its `label` or `scoring_formula` facts states `HT` or `TTC` (as a word) and an `estimated_amount` of the consultation or of a lot has unit `HT` or `TTC` not among them, one alert per such pair. | `Estimated amount <value> <unit> (<source>) but price criterion <label> in <HT \| TTC> (<source>)` |
 | `reference_varies` | The `reference` facts of the consultation entities give more than one value, compared as stored (case and inner spaces count). | `Consultation reference varies: <value> (<sources>), <value> (<sources>)` |
 
-Not implemented (logged at startup): `required_document_without_listing` and
-`unresolved_reference`.
+Not implemented for `tender` (logged at startup): `required_document_without_listing`
+and `unresolved_reference`. For `architecture`, only `conflicting_values` is
+implemented; its 10 other checks are logged and skipped.
 
 ## Alerts
 An alert has: its check id, its severity, its message, the facts that produce it (at

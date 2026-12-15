@@ -43,12 +43,11 @@ def parse_severity(raw: str | None) -> Severity | None:
 def unimplemented_checks(profiles: ProfileRepository, runner: CheckRunner) -> list[str]:
     """`<profile>.<check id>` for each check of a profile that core cannot run, in
     profile order: run_checks skips them."""
-    implemented = runner.implemented()
     return [
         f"{name}.{check.id}"
         for name in profiles.names()
         for check in profiles.get(name).checks
-        if check.id not in implemented
+        if check.id not in runner.implemented(name)
     ]
 
 
@@ -60,6 +59,8 @@ class ChecksResult:
     """Open alerts by severity after the run (every check), and dismissed ones."""
     page: AlertPage
     """The first open alerts."""
+    skipped: tuple[str, ...] = ()
+    """The checks of the profile core does not implement, in profile order."""
 
 
 class RunChecks:
@@ -67,7 +68,7 @@ class RunChecks:
     alerts the ones found (AlertStore.replace): a dismissed alert stays dismissed while
     the same facts produce it.
 
-    A project bound to no profile yet (no fact) runs nothing. Raises
+    A project bound to no profile yet runs nothing. Raises
     ProfileNotFoundError when its profile is no longer loaded. Holds the project lock:
     a review or a proposal cannot change the facts while they are compared.
     """
@@ -93,15 +94,17 @@ class RunChecks:
         with self._locks.hold(project):
             binding = self._facts.bound_profile(project)
             ran: tuple[str, ...] = ()
+            skipped: tuple[str, ...] = ()
             if binding is not None:
                 profile = self._profiles.get(binding.name)
-                implemented = self._runner.implemented()
+                implemented = self._runner.implemented(profile.name)
                 checks = [check for check in profile.checks if check.id in implemented]
                 findings = keep_first_per_key(self._runner.run(project, profile, checks))
                 ran = tuple(check.id for check in checks)
+                skipped = tuple(c.id for c in profile.checks if c.id not in implemented)
                 self._alerts.replace(project, set(ran), findings, self._clock.now())
             page = self._alerts.alerts(project, AlertFilter(), 0, limit)
-            return ChecksResult(ran, self._alerts.counts(project), page)
+            return ChecksResult(ran, self._alerts.counts(project), page, skipped)
 
 
 class ListAlerts:

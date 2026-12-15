@@ -14,6 +14,7 @@ from nicegui import events, run, ui
 from factweave.application.documents import OpenProject
 from factweave.application.facts import ListFacts
 from factweave.application.graph import QueryGraph, ViewGraph
+from factweave.application.projects import ReadProjectProfile
 from factweave.application.reading import GetFragments, InvalidArgumentError
 from factweave.domain.facts import FactFilter, FactStatus
 from factweave.domain.graph import (
@@ -35,6 +36,7 @@ from factweave.domain.graph import (
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.facts_page import format_value
 from factweave.infrastructure.web.i18n import error_text, t, tn
+from factweave.infrastructure.web.profile_page import profile_badge
 from factweave.infrastructure.web.sources import show_source, source_panel
 from factweave.infrastructure.web.theme import back_link, card, page_column
 
@@ -52,6 +54,7 @@ class GraphPageUseCases:
     query_graph: QueryGraph
     list_facts: ListFacts
     get_fragments: GetFragments
+    read_project_profile: ReadProjectProfile
 
 
 def info_text(info: GraphInfo) -> str:
@@ -158,6 +161,7 @@ class GraphPage:
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
+            profile_badge(self._use_cases.read_project_profile, project)
             self._body(project)
 
     def _body(self, project: ProjectName) -> None:

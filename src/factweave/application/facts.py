@@ -17,6 +17,7 @@ from factweave.domain.facts import (
     ProfileBinding,
     ProfileMismatchError,
     ProfileVersionError,
+    ProjectUnboundError,
     Proposal,
     ProposalRejectedError,
     ProposalResult,
@@ -47,12 +48,15 @@ class ClientInfo:
 class ProposeFacts:
     """Validate a whole proposal and write it as one run, or write nothing.
 
-    A project bound to an older version of the same profile is bound to the newer one
-    by the write: a new version only adds to the previous one.
+    Without a profile name, the project's profile is used. A project bound to no
+    profile is bound to the named one by the write; one bound to an older version of
+    the same profile is bound to the newer one: a new version only adds to the
+    previous one.
 
     Raises ProfileNotFoundError, InvalidArgumentError (empty or too many lines),
-    ProfileMismatchError, ProfileVersionError (project bound to a newer version) or
-    ProposalRejectedError (every error, line by line).
+    ProjectUnboundError (no profile named nor bound), ProfileMismatchError,
+    ProfileVersionError (project bound to a newer version) or ProposalRejectedError
+    (every error, line by line).
     """
 
     def __init__(
@@ -70,12 +74,12 @@ class ProposeFacts:
     def execute(
         self,
         project: ProjectName,
-        profile_name: str,
+        profile_name: str | None,
         proposal: Proposal,
         client: ClientInfo | None = None,
         note: str | None = None,
     ) -> ProposalResult:
-        profile = self._profiles.get(profile_name)
+        named = None if profile_name is None else self._profiles.get(profile_name)
         if not 1 <= proposal.line_count <= MAX_LINES_PER_PROPOSAL:
             raise InvalidArgumentError(
                 "proposal",
@@ -86,6 +90,12 @@ class ProposeFacts:
         # the checks and the write.
         with self._locks.hold(project):
             binding = self._store.bound_profile(project)
+            if named is not None:
+                profile = named
+            elif binding is not None:
+                profile = self._profiles.get(binding.name)
+            else:
+                raise ProjectUnboundError(project)
             if binding is not None and binding.name != profile.name:
                 raise ProfileMismatchError(project, binding.name)
             if binding is not None and binding.version > profile.version:

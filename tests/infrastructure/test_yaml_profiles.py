@@ -146,7 +146,7 @@ def test_tender_profile_v2_relations() -> None:
 
 def test_repository_names_and_unknown_profile() -> None:
     repository = YamlProfileRepository(PROFILES)
-    assert repository.names() == ["tender"]
+    assert repository.names() == ["architecture", "tender"]
     with pytest.raises(ProfileNotFoundError, match="Profile nope not found"):
         repository.get("nope")
 

@@ -178,7 +178,11 @@ class ToolsPage:
         if not result.is_error and isinstance(structured, dict):
             raw = structured.get("result")
             if isinstance(raw, list):
-                names = [str(item) for item in raw]
+                names = [
+                    str(item["name"])
+                    for item in raw
+                    if isinstance(item, dict) and isinstance(item.get("name"), str)
+                ]
         return tools, names
 
     def _tool_panel(self, tool: Tool, project_names: list[str]) -> None:

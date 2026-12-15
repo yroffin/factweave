@@ -85,7 +85,8 @@
     "create": "Create",
     "invalid_name": "Use only lowercase letters, digits and -",
     "empty": "No project yet.",
-    "created": "Project {name} created"
+    "created": "Project {name} created",
+    "profile_required": "Choose a profile"
   },
   "project": {
     "documents": "Documents",
@@ -100,6 +101,22 @@
     "delete_document_title": "Delete {file_name}?",
     "delete_document_text": "Its fragments and converted document are deleted too.",
     "document_deleted": "Document {file_name} deleted"
+  },
+  "profile": {
+    "label": "Profile",
+    "none": "No profile yet",
+    "select": "Profile",
+    "chosen": "Profile {profile} chosen",
+    "method": "Method",
+    "no_method": "No extraction rule.",
+    "entity_types": {"one": "{count} entity type", "other": "{count} entity types"},
+    "relation_types": {"one": "{count} relation type", "other": "{count} relation types"},
+    "checks": {"one": "{count} check", "other": "{count} checks"},
+    "attribute": "Attribute",
+    "type": "Type",
+    "required": "Required",
+    "implemented": "implemented",
+    "not_implemented": "not implemented"
   },
   "document": {
     "mode_all": "All fragments",
@@ -252,6 +269,8 @@
     },
     "GraphReadOnlyError": "The graph is read-only: writes are refused",
     "GraphQueryError": "Query refused by the graph engine: {detail}",
-    "GraphRebuildError": "Graph rebuild failed: {reason}"
+    "GraphRebuildError": "Graph rebuild failed: {reason}",
+    "ProfileLockedError": "Project {project} has {count} entities: its profile cannot change",
+    "ProjectUnboundError": "Project {project} has no profile: choose one in the UI or pass profile"
   }
 }

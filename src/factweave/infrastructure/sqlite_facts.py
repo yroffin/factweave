@@ -166,6 +166,16 @@ def _relation(row: tuple[Any, ...]) -> Relation:
     )
 
 
+def _bind(connection: sqlite3.Connection, binding: ProfileBinding) -> None:
+    connection.execute(
+        """
+        INSERT INTO project_profile (id, name, version) VALUES (1, ?, ?)
+        ON CONFLICT (id) DO UPDATE SET name = excluded.name, version = excluded.version
+        """,
+        (binding.name, binding.version),
+    )
+
+
 class SqliteFactStore:
     def __init__(self, projects_root: Path) -> None:
         self._root = projects_root
@@ -179,6 +189,17 @@ class SqliteFactStore:
         with connect(self._path(project)) as connection:
             row = connection.execute("SELECT name, version FROM project_profile").fetchone()
         return None if row is None else ProfileBinding(row[0], row[1])
+
+    def bind_profile(self, project: ProjectName, binding: ProfileBinding) -> None:
+        with write_transaction(self._path(project)) as connection:
+            _bind(connection, binding)
+
+    def entity_count(self, project: ProjectName) -> int:
+        if not self._path(project).exists():
+            return 0
+        with connect(self._path(project)) as connection:
+            row = connection.execute("SELECT COUNT(*) FROM entity").fetchone()
+        return int(row[0])
 
     def entity_types(self, project: ProjectName, entity_ids: Set[int]) -> dict[int, str]:
         if not entity_ids or not self._path(project).exists():
@@ -223,13 +244,7 @@ class SqliteFactStore:
         created_at = run.created_at.isoformat()
         proposed = FactStatus.PROPOSED.value
         with write_transaction(self._path(project)) as connection:
-            connection.execute(
-                """
-                INSERT INTO project_profile (id, name, version) VALUES (1, ?, ?)
-                ON CONFLICT (id) DO UPDATE SET name = excluded.name, version = excluded.version
-                """,
-                (binding.name, binding.version),
-            )
+            _bind(connection, binding)
             run_id = _inserted_id(
                 connection.execute(
                     """

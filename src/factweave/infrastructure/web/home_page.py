@@ -2,18 +2,27 @@
 
 from nicegui import ui
 
+from factweave.application.profiles import ListProfiles
 from factweave.application.projects import CreateProject, ListProjects
+from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import InvalidProjectNameError, ProjectAlreadyExistsError
 from factweave.infrastructure.web.i18n import error_text, t
+from factweave.infrastructure.web.profile_page import profile_choice
 from factweave.infrastructure.web.theme import card, page_column
 
 
 class HomePage:
     """Renders the home page; one instance serves every client."""
 
-    def __init__(self, list_projects: ListProjects, create_project: CreateProject) -> None:
+    def __init__(
+        self,
+        list_projects: ListProjects,
+        create_project: CreateProject,
+        list_profiles: ListProfiles,
+    ) -> None:
         self._list_projects = list_projects
         self._create_project = create_project
+        self._list_profiles = list_profiles
 
     def render(self) -> None:
         with page_column("max-w-3xl"):
@@ -32,9 +41,10 @@ class HomePage:
                         .classes("grow")
                         .mark("project-name")
                     )
+                    profile_select = profile_choice(self._list_profiles).classes("w-72")
 
                     def submit() -> None:
-                        self._submit(name_input, project_list)
+                        self._submit(name_input, profile_select, project_list)
 
                     name_input.on("keydown.enter", submit)
                     ui.button(t("home.create"), icon="add", on_click=submit).props(
@@ -65,15 +75,25 @@ class HomePage:
                         ).mark("project")
                     ui.icon("chevron_right", size="xs").classes("text-slate-400")
 
-    def _submit(self, name_input: ui.input, project_list: ui.column) -> None:
+    def _submit(
+        self, name_input: ui.input, profile_select: ui.select, project_list: ui.column
+    ) -> None:
         raw_name = name_input.value
+        profile = profile_select.value
+        if not profile:
+            profile_select.error = t("home.profile_required")
+            return
+        profile_select.error = None
         try:
-            name = self._create_project.execute(raw_name)
+            name = self._create_project.execute(raw_name, str(profile))
         except InvalidProjectNameError:
             name_input.error = t("home.invalid_name")
             return
         except ProjectAlreadyExistsError as error:
             name_input.error = error_text(error)
+            return
+        except ProfileNotFoundError as error:
+            profile_select.error = error_text(error)
             return
         name_input.error = None
         name_input.value = ""

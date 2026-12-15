@@ -11,6 +11,7 @@ from nicegui import run, ui
 
 from factweave.application.checks import DismissAlert, ListAlerts, RunChecks
 from factweave.application.documents import OpenProject
+from factweave.application.projects import ReadProjectProfile
 from factweave.application.reading import GetFragments
 from factweave.domain.checks import (
     Alert,
@@ -24,6 +25,7 @@ from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.facts_page import checks_summary
 from factweave.infrastructure.web.i18n import error_text, t, tn
+from factweave.infrastructure.web.profile_page import profile_badge
 from factweave.infrastructure.web.sources import show_source, source_panel
 from factweave.infrastructure.web.theme import back_link, card, page_column
 
@@ -39,6 +41,7 @@ class AlertsPageUseCases:
     list_alerts: ListAlerts
     dismiss_alert: DismissAlert
     get_fragments: GetFragments
+    read_project_profile: ReadProjectProfile
 
 
 def counts_text(error: int, warning: int, info: int, dismissed: int) -> str:
@@ -67,6 +70,7 @@ class AlertsPage:
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
+            profile_badge(self._use_cases.read_project_profile, project)
             self._body(page, project)
 
     def _body(self, page: ui.column, project: ProjectName) -> None:

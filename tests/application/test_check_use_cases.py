@@ -74,7 +74,17 @@ def test_runs_the_implemented_checks_of_the_profile_only(world: World) -> None:
     result = world.run.execute(DEMO)
     assert world.runner.ran == [["weights_sum_to_100", "conflicting_values"]]
     assert result.check_ids == ("weights_sum_to_100", "conflicting_values")
+    assert result.skipped == ("unresolved_reference",)
     assert result.page.total == 0
+
+
+def test_checks_implemented_for_another_profile_are_skipped() -> None:
+    world = World()
+    world.runner.profiles = frozenset({"audit"})
+    result = world.run.execute(DEMO)
+    assert world.runner.ran == [[]]
+    assert result.check_ids == ()
+    assert result.skipped == ("weights_sum_to_100", "conflicting_values", "unresolved_reference")
 
 
 def test_unimplemented_checks_are_named_by_profile(world: World) -> None:

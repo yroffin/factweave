@@ -38,7 +38,7 @@ from factweave.application.facts import (
 )
 from factweave.application.graph import DescribeGraph, QueryGraph
 from factweave.application.profiles import GetProfile, ListProfiles
-from factweave.application.projects import ListProjects
+from factweave.application.projects import ListProjectSummaries
 from factweave.application.reading import (
     DEFAULT_FRAGMENTS_PER_READ,
     DEFAULT_HITS_PER_SEARCH,
@@ -66,6 +66,7 @@ from factweave.domain.facts import (
     FactFilter,
     ProfileMismatchError,
     ProfileVersionError,
+    ProjectUnboundError,
     Proposal,
     ProposalRejectedError,
     ProposedEntity,
@@ -158,6 +159,13 @@ def _fragment_out(fragment: FragmentView) -> FragmentOut:
         text=fragment.text,
         truncated=fragment.truncated,
     )
+
+
+class ProjectOut(BaseModel):
+    name: str
+    profile: str | None
+    """None while the project is bound to no profile."""
+    profile_version: int | None
 
 
 class ProfileSummaryOut(BaseModel):
@@ -363,6 +371,8 @@ class SeverityCountsOut(BaseModel):
 class ChecksRunOut(BaseModel):
     checks: list[str]
     """The checks that ran, in profile order."""
+    skipped: list[str]
+    """The checks of the profile core does not implement, in profile order."""
     counts: SeverityCountsOut
     """Open alerts by severity, and dismissed alerts."""
     alerts: list[AlertOut]
@@ -544,7 +554,7 @@ def _entity_out(item: EntityAttributes) -> EntityOut:
 
 @dataclass(frozen=True)
 class McpUseCases:
-    list_projects: ListProjects
+    list_projects: ListProjectSummaries
     open_project: OpenProject
     list_documents: ListDocuments
     outline_document: OutlineDocument
@@ -565,12 +575,14 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
     server = MCPServer(
         "factweave",
         instructions=(
-            "Read the documents of a factweave project: projects_list, then documents_list. "
+            "Start with projects_list, then profile_read(project=...) to know what may be "
+            "extracted from that project and how. "
+            "Read the documents of a factweave project with documents_list. "
             "Do not read whole documents: read document_outline first, then find where a "
             "subject is treated with fragments_search, then read only what you need with "
             "fragments_get (by fragment_id) or fragments_read on a section. Reading a whole "
-            "document page by page is the last resort. profile_read tells what may be "
-            "extracted. Store what you extract with facts_propose: every fact cites a "
+            "document page by page is the last resort. "
+            "Store what you extract with facts_propose: every fact cites a "
             "fragment_id. Call facts_list first to see what is already stored."
         ),
         # No subscriptions/listen: the tools never change and nothing is pushed to
@@ -586,9 +598,18 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             raise ToolError(str(error)) from error
 
     @server.tool(annotations=_READ_ONLY)
-    def projects_list() -> list[str]:
-        """List the project names, sorted."""
-        return [str(name) for name in use_cases.list_projects.execute()]
+    def projects_list() -> list[ProjectOut]:
+        """List the projects, sorted by name, each with the profile it uses (profile and
+        profile_version; null when none is chosen yet). Then call
+        profile_read(project=...) to know what may be extracted from a project."""
+        return [
+            ProjectOut(
+                name=str(summary.name),
+                profile=None if summary.profile is None else summary.profile.name,
+                profile_version=None if summary.profile is None else summary.profile.version,
+            )
+            for summary in use_cases.list_projects.execute()
+        ]
 
     @server.tool(annotations=_READ_ONLY)
     def documents_list(project: str) -> list[DocumentOut]:
@@ -740,10 +761,14 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         ]
 
     @server.tool(annotations=_READ_ONLY)
-    def profile_read(name: str) -> ProfileOut:
+    def profile_read(name: str | None = None, project: str | None = None) -> ProfileOut:
         """Read a business profile: its extraction method, vocabularies, entity types
         with their attributes (type, required, vocab, many), relation types (sources,
         target) and checks.
+
+        Give exactly one of `name` (a profile of profiles_list) or `project` (the
+        profile that project uses): start with projects_list, then
+        profile_read(project=...).
 
         Follow every rule of `method` when you extract facts. An attribute with
         `many: true` may hold several values for one entity, one fact each; the others
@@ -754,9 +779,15 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         duration (number, unit from vocabulary duration_unit), enum (value from its
         vocab, case-sensitive), list_of_strings, url, email.
         """
+        if (name is None) == (project is None):
+            raise ToolError("Give exactly one of name and project")
         try:
-            profile = use_cases.get_profile.execute(name)
-        except ProfileNotFoundError as error:
+            if name is not None:
+                profile = use_cases.get_profile.execute(name)
+            else:
+                assert project is not None  # exactly one of them is given
+                profile = use_cases.get_profile.of_project(open_project(project))
+        except (ProfileNotFoundError, ProjectUnboundError) as error:
             raise ToolError(str(error)) from error
         return _profile_out(profile)
 
@@ -764,7 +795,9 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         annotations=_WRITES,
         description=(
             "Store extracted facts as proposed (a human validates them later in the app). "
-            "Read profile_read first and follow its method. "
+            "Read profile_read(project=...) first and follow its method. "
+            "profile is optional: the project's profile is used; when given, it must be "
+            "the project's profile. "
             "entities: [{key, type, label}], key is yours, local to this call (e.g. "
             "'crit:C1'), type an entity type of the profile. "
             "facts: [{entity, attribute, value, unit?, fragment_id, raw_text?}], one "
@@ -778,14 +811,15 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             "places, write one fact per place, each citing its own fragment. "
             f"At most {MAX_LINES_PER_PROPOSAL} lines in all per call. All or nothing: on "
             "any error nothing is written and every faulty line is listed "
-            "(facts[3].value: ...); fix them and call again. The first write binds the "
-            "project to the profile. Returns run_id and the id of each new entity by key."
+            "(facts[3].value: ...); fix them and call again. A project without a profile "
+            "is bound to the profile given by its first write. Returns run_id and the id "
+            "of each new entity by key."
         ),
     )
     def facts_propose(
         project: str,
-        profile: str,
         ctx: Context,
+        profile: str | None = None,
         entities: list[EntityIn] | None = None,
         facts: list[FactIn] | None = None,
         relations: list[RelationIn] | None = None,
@@ -802,6 +836,7 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             )
         except (
             ProfileNotFoundError,
+            ProjectUnboundError,
             ProfileMismatchError,
             ProfileVersionError,
             ProposalRejectedError,
@@ -856,7 +891,8 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             "them) on the stored facts and relations that are not rejected: they compare "
             "entities (criteria weights, mission elements of one code across documents, "
             "deadlines...) without asking an AI. Writes alerts only, never facts; same "
-            "facts, same alerts. Returns the checks run, counts (open alerts by severity, "
+            "facts, same alerts. Returns the checks run, the checks skipped because core "
+            "does not implement them, counts (open alerts by severity, "
             "and dismissed ones) and the first open alerts, most severe first: each with "
             "its message, the facts producing it (fact_id, fragment_id, document) and "
             "proposed_facts (how many are not reviewed yet). Continue with alerts_list "
@@ -874,6 +910,7 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         page = _alert_page_out(result.page)
         return ChecksRunOut(
             checks=list(result.check_ids),
+            skipped=list(result.skipped),
             counts=_counts_out(result.counts),
             alerts=page.alerts,
             total=page.total,

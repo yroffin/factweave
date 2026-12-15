@@ -18,6 +18,7 @@ from factweave.application.facts import (
     ListFacts,
     ReadFactsOverview,
 )
+from factweave.application.projects import ReadProjectProfile
 from factweave.application.reading import GetFragments
 from factweave.application.review import (
     EntityDecision,
@@ -48,6 +49,7 @@ from factweave.domain.review import (
 )
 from factweave.domain.validation import RawValue
 from factweave.infrastructure.web.i18n import error_text, t, tn
+from factweave.infrastructure.web.profile_page import profile_badge
 from factweave.infrastructure.web.sources import highlighted, show_source, source_panel
 from factweave.infrastructure.web.theme import back_link, card, page_column
 
@@ -108,6 +110,7 @@ class FactsPageUseCases:
     list_documents: ListDocuments
     run_checks: RunChecks
     list_alerts: ListAlerts
+    read_project_profile: ReadProjectProfile
 
 
 @dataclass
@@ -168,6 +171,7 @@ class FactsPage:
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
+            profile_badge(self._use_cases.read_project_profile, project)
             ids = frozenset(int(i) for i in entities.split(",") if i.strip().isdigit())
             self._body(page, project, ids or None)
 

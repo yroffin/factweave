@@ -21,9 +21,16 @@ from factweave.application.documents import (
 from factweave.application.facts import ListFacts, ProposeFacts, ReadFactsOverview
 from factweave.application.graph import DescribeGraph, QueryGraph, ViewGraph
 from factweave.application.locks import ProjectLocks
-from factweave.application.profiles import GetProfile, ListProfiles
+from factweave.application.profiles import GetProfile, ListProfiles, ReadProfileDetails
 from factweave.application.progress import ImportProgressBoard
-from factweave.application.projects import CreateProject, DeleteProject, ListProjects
+from factweave.application.projects import (
+    ChooseProfile,
+    CreateProject,
+    DeleteProject,
+    ListProjects,
+    ListProjectSummaries,
+    ReadProjectProfile,
+)
 from factweave.application.reading import (
     GetFragments,
     LocateFragment,
@@ -52,6 +59,7 @@ from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.graph_page import GraphPage, GraphPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.i18n import TRANSLATOR, Language
+from factweave.infrastructure.web.profile_page import ProfilePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.web.tools_page import ToolsPage
 from factweave.infrastructure.yaml_profiles import YamlProfileRepository
@@ -91,15 +99,23 @@ def anyio_backend() -> str:
 
 @pytest.fixture
 def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
-    def make(converter: FakeConverter | None = None, max_upload_mb: int = 100) -> UiWorld:
+    def make(
+        converter: FakeConverter | None = None,
+        max_upload_mb: int = 100,
+        profiles_dir: Path = PROFILES,
+    ) -> UiWorld:
         converter = converter or FakeConverter()
         clock = ManualClock()
         projects = FileSystemProjectRepository(tmp_path)
         store = SqliteDocumentStore(tmp_path)
         files = FileSystemDocumentFiles(tmp_path)
-        home = HomePage(ListProjects(projects), CreateProject(projects))
         locks = ProjectLocks()
-        profiles = YamlProfileRepository(PROFILES)
+        profiles = YamlProfileRepository(profiles_dir)
+        facts = SqliteFactStore(tmp_path)
+        read_project_profile = ReadProjectProfile(facts)
+        home = HomePage(
+            ListProjects(projects), CreateProject(projects, profiles, facts), ListProfiles(profiles)
+        )
         graphs = GrafeoGraphStore(tmp_path, profiles, clock)
         board = ImportProgressBoard(clock)
         project_page = ProjectPage(
@@ -114,6 +130,9 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 delete_document=DeleteDocument(store, files, locks),
                 delete_project=DeleteProject(projects, store, locks, graphs),
                 import_progress=board,
+                read_project_profile=read_project_profile,
+                choose_profile=ChooseProfile(profiles, facts, locks),
+                list_profiles=ListProfiles(profiles),
             ),
             max_upload_mb,
         )
@@ -126,11 +145,12 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 read_docling_json=ReadDoclingJson(store),
                 read_docling_items=ReadDoclingItems(store),
                 locate_fragment=LocateFragment(store),
+                read_project_profile=read_project_profile,
             )
         )
-        facts = SqliteFactStore(tmp_path)
         alerts = SqliteAlertStore(tmp_path)
-        run_checks = RunChecks(profiles, facts, SqliteCheckRunner(tmp_path), alerts, clock, locks)
+        checks = SqliteCheckRunner(tmp_path)
+        run_checks = RunChecks(profiles, facts, checks, alerts, clock, locks)
         list_alerts = ListAlerts(alerts)
         facts_page = FactsPage(
             FactsPageUseCases(
@@ -145,6 +165,7 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 list_documents=ListDocuments(store),
                 run_checks=run_checks,
                 list_alerts=list_alerts,
+                read_project_profile=read_project_profile,
             )
         )
         alerts_page = AlertsPage(
@@ -154,12 +175,13 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 list_alerts=list_alerts,
                 dismiss_alert=DismissAlert(alerts, clock, locks),
                 get_fragments=GetFragments(store),
+                read_project_profile=read_project_profile,
             )
         )
         propose = ProposeFacts(profiles, facts, clock, locks)
         mcp = create_mcp_server(
             McpUseCases(
-                list_projects=ListProjects(projects),
+                list_projects=ListProjectSummaries(projects, facts),
                 open_project=OpenProject(projects),
                 list_documents=ListDocuments(store),
                 outline_document=OutlineDocument(store),
@@ -167,7 +189,7 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 search_fragments=SearchFragments(store),
                 get_fragments=GetFragments(store),
                 list_profiles=ListProfiles(profiles),
-                get_profile=GetProfile(profiles),
+                get_profile=GetProfile(profiles, facts),
                 propose_facts=propose,
                 list_facts=ListFacts(facts, profiles),
                 run_checks=run_checks,
@@ -184,12 +206,20 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 query_graph=QueryGraph(graphs),
                 list_facts=ListFacts(facts, profiles),
                 get_fragments=GetFragments(store),
+                read_project_profile=read_project_profile,
             )
         )
         return UiWorld(
             tmp_path,
             Shell(
-                home, project_page, document_page, facts_page, alerts_page, tools_page, graph_page
+                home,
+                project_page,
+                document_page,
+                facts_page,
+                alerts_page,
+                tools_page,
+                graph_page,
+                ProfilePage(ReadProfileDetails(profiles, checks)),
             ),
             converter,
             store,

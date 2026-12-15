@@ -3,12 +3,19 @@
 A profile says what an MCP client may write for one kind of document file: the
 vocabularies, the entity types with their attributes, the relation types and the
 checks. `profiles/tender.yaml` (French public tenders, version 4: 17 entity types, 19
-relation types, 11 checks, 13 method rules) is the first one. Keys are English; French
-domain terms appear only as vocabulary values (ADR 0001).
+relation types, 11 checks, 13 method rules) and `profiles/architecture.yaml` (IT
+architecture files, version 1: 11 entity types, 17 relation types, 11 checks, 10
+method rules) are loaded. Keys are English; French domain terms appear only as
+vocabulary values (ADR 0001).
+
+Each project uses one profile, chosen when it is created (projects.md, Profile of a
+project).
 
 ## Storage and loading
 - Profiles are the `*.yaml` files of the folder `PROFILES_DIR` (see configuration.md);
-  other files are ignored. The Docker image holds `profiles/` in `/app/profiles`.
+  other files are ignored. The Docker image holds `profiles/` in `/app/profiles`;
+  docker compose mounts the host's `profiles/` there instead (configuration.md), so
+  adding or editing a profile needs a restart of `core`, not a rebuild.
 - Every profile is loaded once, when `core` starts. `core` refuses to start when:
   - `PROFILES_DIR` is not a folder;
   - a file cannot be read or is not valid YAML;
@@ -44,8 +51,9 @@ each, from any fragment; otherwise it has one value, which several fragments may
 state (one fact per fragment, see facts.md, Checks). `many` is `true` or `false`, nothing else (a string
 such as `"yes"` is refused). Unknown keys are refused at every level.
 
-`checks` are run by `checks_run` when `core` implements them (checks.md); a check
-without implementation is logged at startup and skipped. A check's `severity` is the
+`checks` are run by `checks_run` when `core` implements them for that profile
+(checks.md, Checks of a profile); a check without implementation is logged at startup
+and skipped. A check's `severity` is the
 severity of its alerts, unless its rule says otherwise (checks.md).
 
 `method` holds the rules the client follows to turn the documents' wording into values
@@ -98,3 +106,8 @@ else checked; `source_type` not among the relation's sources; `target_type` not 
 target.
 
 `facts_propose` applies both validations to every line it receives (see facts.md).
+
+## Profile view
+The UI shows each loaded profile, read only (ui.md, Profile page): its method, entity
+types with their attributes, relation types and checks, each check marked
+`implemented` or `not implemented` for that profile.

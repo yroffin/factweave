@@ -15,6 +15,7 @@ from factweave.infrastructure.web.facts_page import FactsPage
 from factweave.infrastructure.web.graph_page import GraphPage
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.i18n import Language, current_language, set_language, t
+from factweave.infrastructure.web.profile_page import ProfilePage
 from factweave.infrastructure.web.project_page import ProjectPage
 from factweave.infrastructure.web.theme import apply_theme
 from factweave.infrastructure.web.tools_page import ToolsPage
@@ -32,6 +33,7 @@ class Shell:
         alerts_page: AlertsPage,
         tools_page: ToolsPage,
         graph_page: GraphPage,
+        profile_page: ProfilePage,
     ) -> None:
         self._home_page = home_page
         self._project_page = project_page
@@ -40,6 +42,7 @@ class Shell:
         self._alerts_page = alerts_page
         self._tools_page = tools_page
         self._graph_page = graph_page
+        self._profile_page = profile_page
 
     def render(self) -> None:
         apply_theme()
@@ -84,6 +87,7 @@ class Shell:
                 "/projects/{name}/facts": self._facts_page.render,
                 "/projects/{name}/alerts": self._alerts_page.render,
                 "/projects/{name}/graph": self._graph_page.render,
+                "/profiles/{name}": self._profile_page.render,
                 "/tools": self._tools_page.render,
             }
         )

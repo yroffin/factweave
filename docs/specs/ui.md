@@ -19,7 +19,12 @@ Every page shares:
   `Tools` link to `/tools` and the language combo box (see Language);
 - a content area, routed in the browser (`/`, `/projects/<name>`,
   `/projects/<name>/documents/<id>`, `/projects/<name>/facts`, `/projects/<name>/alerts`,
-  `/projects/<name>/graph` and `/tools`).
+  `/projects/<name>/graph`, `/profiles/<name>` and `/tools`).
+
+Every project page (project, document, facts, alerts and graph pages) shows, at its
+top, the project's profile: `Profile` then `<profile> v<version>`, a link to the
+profile page (`/profiles/<profile>`); or `Profile No profile yet` while the project is
+bound to none.
 
 ## Language
 Rules from ADR 0011.
@@ -68,9 +73,14 @@ Rules from ADR 0011.
 - When there is no project, shows the message `No project yet.`.
 
 ### Create a project
-- A text field `Project name` and a `Create` button. Pressing Enter in the field
-  submits too.
-- On submit with a valid name, the project is created (see projects.md): the list
+- A text field `Project name`, a required select `Profile` and a `Create` button.
+  Pressing Enter in the field submits too.
+- The select lists the loaded profiles, sorted by name, each shown as
+  `<name> — <description>`. Nothing is selected when the page opens.
+- On submit without a profile, nothing is created and the select shows the error
+  `Choose a profile`.
+- On submit with a valid name, the project is created bound to the profile (see
+  projects.md): the list
   is refreshed and shows the new project, the field is cleared, its error removed,
   and a notification `Project <name> created` is shown.
 - A valid name contains only lowercase letters, digits and `-`, and is not empty.
@@ -84,6 +94,16 @@ Rules from ADR 0011.
   link to `/projects/<name>/facts`, a `Graph` link to `/projects/<name>/graph`, and a
   `Delete project` button.
 - An unknown project shows `Project <name> not found`.
+
+### Profile
+- Under the title, the project's profile (see Layout) and a select `Profile` listing
+  the loaded profiles like the home page, set to the project's profile (empty while it
+  has none).
+- While the project has no entity, choosing a profile binds the project to it (see
+  projects.md, Profile of a project), shows the notification `Profile <name> chosen`
+  and redraws the section.
+- Once the project has an entity, the select is disabled and followed by the reason
+  `Project <name> has <n> entities: its profile cannot change`.
 
 ### Delete project
 - `Delete project` opens a dialog `Delete project <name>?` saying that its documents,
@@ -325,6 +345,21 @@ its caption, kind and `Close`;
   refused` for a write, `Query refused by the graph engine: ` followed by Grafeo's
   message otherwise. Over MCP the same errors keep their English message
   (`graph_query is read-only`, see mcp.md).
+
+## Profile page (`/profiles/<name>`)
+- A link `← Projects` back to the home page, then `<name> v<version>` as title and the
+  profile's description.
+- Read only, in file order:
+  - `Method`: the extraction rules, numbered (`No extraction rule.` when there is
+    none);
+  - `<n> entity types`: each with its name, description and a table of its attributes
+    (`Attribute`, `Type` with the vocabulary of an enum and `many` when marked,
+    `Required`);
+  - `<n> relation types`: `<sources> —<RELATION>→ <target>`, several sources joined by
+    ` | `;
+  - `<n> checks`: id, severity, description, and `implemented` or `not implemented`
+    (checks.md, Checks of a profile).
+- An unknown profile shows `Profile <name> not found`.
 
 ## Tools page (`/tools`)
 A Swagger-like explorer over the MCP tools exposed by `core`, running every call

@@ -486,6 +486,12 @@ class InMemoryFactStore:
     def bound_profile(self, project: ProjectName) -> ProfileBinding | None:
         return self.bindings.get(project)
 
+    def bind_profile(self, project: ProjectName, binding: ProfileBinding) -> None:
+        self.bindings[project] = binding
+
+    def entity_count(self, project: ProjectName) -> int:
+        return len(self.stored.get(project, []))
+
     def entity_types(self, project: ProjectName, entity_ids: AbstractSet[int]) -> dict[int, str]:
         return {
             item.entity.id: item.entity.type
@@ -668,13 +674,17 @@ class InMemoryFactStore:
 
 
 class FakeCheckRunner:
-    """Implements the check ids given; each returns the findings set for it."""
+    """Implements the check ids given, for the profiles of `profiles` (every profile
+    when None); each returns the findings set for it."""
 
-    def __init__(self, *implemented: str) -> None:
+    def __init__(self, *implemented: str, profiles: frozenset[str] | None = None) -> None:
         self.findings: dict[str, list[AlertFinding]] = {i: [] for i in implemented}
+        self.profiles = profiles
         self.ran: list[list[str]] = []
 
-    def implemented(self) -> frozenset[str]:
+    def implemented(self, profile: str) -> frozenset[str]:
+        if self.profiles is not None and profile not in self.profiles:
+            return frozenset()
         return frozenset(self.findings)
 
     def run(

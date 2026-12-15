@@ -322,6 +322,23 @@ class ProfileVersionError(Exception):
         self.loaded = loaded
 
 
+class ProjectUnboundError(Exception):
+    """The project is bound to no profile and the call names none."""
+
+    def __init__(self, project: ProjectName) -> None:
+        super().__init__(f"Project {project} has no profile: choose one in the UI or pass profile")
+        self.project = project
+
+
+class ProfileLockedError(Exception):
+    """The project has entities: its profile cannot change any more."""
+
+    def __init__(self, project: ProjectName, count: int) -> None:
+        super().__init__(f"Project {project} has {count} entities: its profile cannot change")
+        self.project = project
+        self.count = count
+
+
 @dataclass(frozen=True)
 class ProfileBinding:
     """The profile a project is bound to by its first write."""
@@ -576,7 +593,16 @@ class FactStore(Protocol):
     """Entities, facts, relations and runs of each project."""
 
     def bound_profile(self, project: ProjectName) -> ProfileBinding | None:
-        """The profile the project is bound to; None before its first write."""
+        """The profile the project is bound to; None while it is bound to none."""
+        ...
+
+    def bind_profile(self, project: ProjectName, binding: ProfileBinding) -> None:
+        """Bind the project to this profile and version, replacing any binding; creates
+        the project database when it has none."""
+        ...
+
+    def entity_count(self, project: ProjectName) -> int:
+        """How many entities the project has, whatever their status."""
         ...
 
     def entity_types(self, project: ProjectName, entity_ids: Set[int]) -> dict[int, str]:

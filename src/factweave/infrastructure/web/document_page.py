@@ -14,6 +14,7 @@ from factweave.application.docling import (
     ReadDoclingJson,
 )
 from factweave.application.documents import GetDocument, OpenProject
+from factweave.application.projects import ReadProjectProfile
 from factweave.application.reading import (
     DEFAULT_FRAGMENTS_PER_READ,
     FragmentView,
@@ -30,6 +31,7 @@ from factweave.domain.documents import (
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration
 from factweave.infrastructure.web.i18n import error_text, t, tn
+from factweave.infrastructure.web.profile_page import profile_badge
 from factweave.infrastructure.web.theme import back_link, card, page_column, status_pill
 
 RENDERED = "rendered"
@@ -77,6 +79,7 @@ class DocumentPageUseCases:
     read_docling_json: ReadDoclingJson
     read_docling_items: ReadDoclingItems
     locate_fragment: LocateFragment
+    read_project_profile: ReadProjectProfile
 
 
 def _json_viewer(text: str) -> ui.json_editor:
@@ -113,6 +116,7 @@ class DocumentPage:
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
+            profile_badge(self._use_cases.read_project_profile, project)
             if not document_id.isdigit():
                 with card("w-full p-6"):
                     ui.label(t("errors.DocumentNotFoundError", document_id=document_id)).classes(

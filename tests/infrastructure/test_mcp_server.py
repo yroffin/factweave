@@ -19,6 +19,7 @@ from factweave.application.locks import ProjectLocks
 from factweave.application.reading import MAX_TEXT_PER_READ
 from factweave.application.review import ReviewFact
 from factweave.domain.documents import DocumentFileName, Fragment
+from factweave.domain.facts import ProfileBinding
 from factweave.domain.projects import ProjectName
 from factweave.domain.review import ReviewDecision
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
@@ -41,6 +42,10 @@ class McpWorld:
 
     def project(self, name: str) -> None:
         (self.root / name / "files").mkdir(parents=True, exist_ok=True)
+
+    def bind(self, name: str, profile: str, version: int) -> None:
+        """Bind a project to a profile, as the UI does at creation."""
+        SqliteFactStore(self.root).bind_profile(ProjectName(name), ProfileBinding(profile, version))
 
     def document(self, name: str, fragments: list[Fragment] | None = None) -> int:
         document = self.store.add(DEMO, DocumentFileName(name), NOW)
@@ -148,7 +153,11 @@ async def test_projects_list(world: McpWorld) -> None:
     assert await world.call("projects_list") == []
     world.project("tender-b")
     world.project("demo")
-    assert await world.call("projects_list") == ["demo", "tender-b"]
+    world.bind("tender-b", "tender", 4)
+    assert await world.call("projects_list") == [
+        {"name": "demo", "profile": None, "profile_version": None},
+        {"name": "tender-b", "profile": "tender", "profile_version": 4},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -313,7 +322,8 @@ async def test_the_ui_still_answers_with_mcp_mounted(world: McpWorld) -> None:
 
 
 async def test_profiles_list(world: McpWorld) -> None:
-    [tender] = await world.call("profiles_list")
+    architecture, tender = await world.call("profiles_list")
+    assert architecture["name"] == "architecture"
     assert tender["name"] == "tender"
     assert tender["description"].startswith("French public procurement files")
 
@@ -358,6 +368,29 @@ async def test_profile_read(world: McpWorld) -> None:
 
 async def test_profile_read_unknown(world: McpWorld) -> None:
     assert "Profile nope not found" in await world.error("profile_read", name="nope")
+
+
+async def test_profile_read_of_a_project(world: McpWorld) -> None:
+    world.project("odyssee")
+    world.bind("odyssee", "architecture", 1)
+    profile = await world.call("profile_read", project="odyssee")
+    assert (profile["name"], profile["version"]) == ("architecture", 1)
+    assert len(profile["entity_types"]) == 11
+
+
+async def test_profile_read_needs_exactly_one_of_name_and_project(world: McpWorld) -> None:
+    world.project("demo")
+    expected = "Give exactly one of name and project"
+    assert expected in await world.error("profile_read")
+    assert expected in await world.error("profile_read", name="tender", project="demo")
+
+
+async def test_profile_read_of_an_unbound_or_unknown_project(world: McpWorld) -> None:
+    world.project("demo")
+    assert "Project demo has no profile: choose one in the UI or pass profile" in (
+        await world.error("profile_read", project="demo")
+    )
+    assert "Project missing not found" in await world.error("profile_read", project="missing")
 
 
 async def test_fragments_search(world: McpWorld) -> None:
@@ -888,6 +921,77 @@ async def test_checks_run_writes_alerts_only_and_is_idempotent(world: McpWorld) 
     assert await world.call("checks_run", project="demo") == result
 
 
+def conflicting_component(ids: list[int]) -> dict[str, Any]:
+    """An architecture proposal: one component whose technology differs by fragment."""
+    return {
+        "entities": [{"key": "web", "type": "component", "label": "Web server"}],
+        "facts": [
+            {"entity": "web", "attribute": "name", "value": "Web server", "fragment_id": ids[0]},
+            {"entity": "web", "attribute": "technology", "value": "Tomcat",
+             "fragment_id": ids[0]},
+            {"entity": "web", "attribute": "technology", "value": "Jetty",
+             "fragment_id": ids[1]},
+        ],
+    }  # fmt: skip
+
+
+async def test_facts_propose_without_profile_uses_the_project_profile(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    world.bind("demo", "architecture", 1)
+    refused = await world.error(
+        "facts_propose", project="demo", profile="tender", **conflicting_component(ids)
+    )
+    assert "Project demo uses profile architecture" in refused
+    result = await world.call("facts_propose", project="demo", **conflicting_component(ids))
+    assert set(result["entity_ids"]) == {"web"}
+    assert table(world, "SELECT name, version FROM project_profile") == [("architecture", 1)]
+
+
+async def test_facts_propose_without_profile_on_an_unbound_project(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    assert "Project demo has no profile: choose one in the UI or pass profile" in (
+        await world.error("facts_propose", project="demo", **conflicting_component(ids))
+    )
+    assert table(world, "SELECT COUNT(*) FROM entity") == [(0,)]
+
+
+async def test_checks_run_runs_the_checks_of_the_project_profile_only(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    world.bind("demo", "architecture", 1)
+    await world.call("facts_propose", project="demo", **conflicting_component(ids))
+    result = await world.call("checks_run", project="demo")
+    assert result["checks"] == ["conflicting_values"]
+    assert result["skipped"] == [
+        "server_attribute_mismatch",
+        "server_missing_from_inventory",
+        "stated_count_mismatch",
+        "ip_outside_environment_range",
+        "flow_breaks_zone_rule",
+        "unencrypted_flow",
+        "flow_without_matrix_entry",
+        "service_level_mismatch",
+        "decommissioned_still_in_service",
+        "end_of_life_os",
+    ]
+    [alert] = result["alerts"]
+    assert alert["check_id"] == "conflicting_values"
+    assert alert["message"] == (
+        "Web server (component), technology: Tomcat (rc.pdf p. 1) vs Jetty (rc.pdf p. 1)"
+    )
+
+
+async def test_checks_run_on_a_tender_project_skips_its_unimplemented_checks(
+    world: McpWorld,
+) -> None:
+    ids = await imported_fragments(world)
+    await world.call(
+        "facts_propose", project="demo", profile="tender", **pro_already_done_but_remunerated(ids)
+    )
+    result = await world.call("checks_run", project="demo")
+    assert result["skipped"] == ["required_document_without_listing", "unresolved_reference"]
+    assert len(result["checks"]) == 9
+
+
 async def test_alerts_list_filters_and_pages(world: McpWorld) -> None:
     ids = await imported_fragments(world)
     proposal = pro_already_done_but_remunerated(ids)
@@ -917,7 +1021,7 @@ async def test_alerts_list_filters_and_pages(world: McpWorld) -> None:
 async def test_checks_run_on_a_project_without_facts_or_unknown(world: McpWorld) -> None:
     world.project("demo")
     result = await world.call("checks_run", project="demo")
-    assert (result["checks"], result["total"]) == ([], 0)
+    assert (result["checks"], result["skipped"], result["total"]) == ([], [], 0)
     assert "Project missing not found" in await world.error("checks_run", project="missing")
 
 

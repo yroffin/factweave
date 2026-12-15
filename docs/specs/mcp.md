@@ -13,7 +13,8 @@ alerts. `graph_query` runs read-only queries on the graph projection (graph.md).
   `[::1]:<port>`) are accepted; any other host gets HTTP 421.
 - No authentication.
 - Stateless (ADR 0005): no MCP session state; every tool but `projects_list`,
-  `profiles_list` and `profile_read` names its project in a `project` argument.
+  `profiles_list` and `profile_read` names its project in a `project` argument
+  (`profile_read` takes one optionally).
 - No server-to-client stream: `subscriptions/listen` answers `Method not found`. The
   tool list never changes and nothing is pushed, so no response stays open and `core`
   stops (or reloads) without waiting for connected clients.
@@ -25,6 +26,8 @@ A failed call is an MCP tool error (`isError: true`) whose text is
 - `Document <id> not found`: no document with that id in the project;
 - `Fragment <id> not found`: no fragment with that id in the project;
 - `Profile <name> not found`: no profile with that name;
+- `Project <name> has no profile: choose one in the UI or pass profile`: the project is
+  bound to no profile (`profile_read`, `facts_propose`);
 - `limit: must be between 1 and 50, got <n>`, `offset: must be 0 or more, got <n>`;
 - `query: no word to search`, `fragment_ids: must hold 1 to 20 ids, got <n>`;
 - `Project <name> uses profile <profile>`, a refused proposal and the other errors of
@@ -32,8 +35,10 @@ A failed call is an MCP tool error (`isError: true`) whose text is
 - `Graph rebuild failed: <reason>`: the graph could not be rebuilt (graph.md).
 
 ## Reading strategy
-The server instructions and the tool descriptions tell the client how to read a
-project without reading every fragment: `document_outline` first, then
+The server instructions and the tool descriptions tell the client to start with
+`projects_list`, then `profile_read(project=...)` to learn what may be extracted from
+that project and how. They tell it how to read a project without reading every
+fragment: `document_outline` first, then
 `fragments_search` to find where a subject is treated, then `fragments_get` on the
 hits or `fragments_read` on a section. Reading a whole document page by page is the
 last resort. They also tell the client to store what it extracts with
@@ -47,7 +52,9 @@ The annotations of every tool say it is read-only, idempotent and closed-world, 
 - `checks_run`: not read-only, not destructive, idempotent, closed-world.
 
 ### `projects_list()`
-The project names, sorted (see projects.md). `[]` when there is none.
+The projects, sorted by name (see projects.md), each with `name`, `profile` and
+`profile_version`: the profile the project is bound to, both `null` while it is bound
+to none. `[]` when there is none.
 
 ### `documents_list(project)`
 The documents of the project, in import order (see documents.md):
@@ -131,9 +138,15 @@ An unknown id fails with `Fragment <id> not found` and returns nothing.
 ### `profiles_list()`
 The profiles (see profiles.md), sorted by name: each with `name` and `description`.
 
-### `profile_read(name)`
-One profile, to know what may be extracted and how. The tool description tells the
-client to follow every rule of `method`.
+### `profile_read(name?, project?)`
+One profile, to know what may be extracted and how: the profile named `name`, or the
+profile the project `project` is bound to. Exactly one of them is given, otherwise the
+call fails with `Give exactly one of name and project`. The tool description tells the
+client to start with `projects_list` then `profile_read(project=...)`, and to follow
+every rule of `method`.
+
+Errors: `Profile <name> not found`, `Project <name> not found`,
+`Project <name> has no profile: choose one in the UI or pass profile`.
 
 | Field            | Content                                                        |
 |------------------|----------------------------------------------------------------|
@@ -146,13 +159,13 @@ client to follow every rule of `method`.
 
 Everything is in file order.
 
-### `facts_propose(project, profile, entities?, facts?, relations?, note?)`
+### `facts_propose(project, profile?, entities?, facts?, relations?, note?)`
 Stores a proposal as proposed facts, all or nothing (see facts.md for the checks and
 the error format).
 
 | Argument    | Content                                                                 |
 |-------------|-------------------------------------------------------------------------|
-| `profile`   | Profile name; the project's first write binds it to that profile        |
+| `profile`   | Optional profile name; it must be the project's profile. Without it, the project's profile is used. A project bound to no profile is bound to the named one |
 | `entities`  | `[{key, type, label}]`                                                  |
 | `facts`     | `[{entity, attribute, value, unit?, fragment_id, raw_text?}]`; `entity` is a key of `entities` (string) or an existing entity id (integer) |
 | `relations` | `[{type, source, target, fragment_id}]`; `source` and `target` like `entity` |
@@ -163,6 +176,8 @@ by key.
 
 Errors:
 - `Profile <name> not found`;
+- `Project <name> has no profile: choose one in the UI or pass profile` (no profile
+  given, none bound);
 - `Project <name> uses profile <profile>`;
 - `Project <name> uses profile <profile> v<bound>; core has v<loaded>`;
 - `proposal: must hold 1 to 500 lines (entities, facts and relations), got <n>`;
@@ -192,12 +207,14 @@ Response:
 facts or relations were rejected in earlier runs.
 
 ### `checks_run(project)`
-Runs every check of the project's profile that `core` implements and stores their
-alerts (see checks.md). Writes alerts only, never facts. A project with no fact runs
-nothing.
+Runs every check of the project's profile that `core` implements for that profile and
+stores their alerts (see checks.md). Writes alerts only, never facts. A project bound
+to no profile runs nothing.
 
 Response:
 - `checks`: the check ids run, in profile order;
+- `skipped`: the check ids of the profile that `core` does not implement for it, in
+  profile order (`[]` for a project bound to no profile);
 - `counts`: `error`, `warning`, `info` (open alerts after the run, every check) and
   `dismissed`;
 - `alerts`, `total`, `next_offset`: the first 20 open alerts, as in `alerts_list`;

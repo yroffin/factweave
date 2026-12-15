@@ -16,9 +16,15 @@ Entities, facts and relations have a status: `proposed`, `validated` or `rejecte
 Everything is written `proposed`. A status is never changed over MCP (ADR 0001).
 
 ## Profile of a project
-- A project is bound to one profile by its first write: the profile's name and
-  version at that moment are stored.
-- Later writes must name a profile with the same name. Any other profile is refused
+- A project is bound to one profile when it is created, or when a person chooses it
+  (projects.md, Profile of a project): the profile's name and version at that moment
+  are stored. A project bound to none is bound by its first write, to the profile it
+  names.
+- A write may name a profile; without one, it uses the project's profile. A write to a
+  project bound to none that names no profile is refused with
+  `Project <name> has no profile: choose one in the UI or pass profile`, and nothing is
+  written.
+- A named profile must have the project's profile name. Any other profile is refused
   with `Project <name> uses profile <profile>`, and nothing is written.
 - Versions are compared (see profiles.md, Versions):
   - the loaded version is the bound one: the write goes on;
@@ -80,7 +86,7 @@ they come in the order of the checks.
 - **All or nothing**: when there is any error, nothing is written and every error is
   returned. The client fixes the lines and calls again.
 - Otherwise one transaction writes:
-  - the binding to the profile, on the project's first write or when the loaded
+  - the binding to the profile, when the project is bound to none or when the loaded
     version is higher;
   - one run;
   - the entities;
@@ -115,7 +121,7 @@ Each attribute gets an `agreement`, counting its facts that are not rejected
 | none        | every fact of the attribute is rejected                       |
 
 The attributes marked `many` are read from the profile the project is bound to;
-before the first write, or when that profile is no longer loaded, no attribute is.
+while it is bound to none, or when that profile is no longer loaded, no attribute is.
 The check `conflicting_values` relies on the same grouping, except that it ignores case,
 accents and surrounding spaces in `string` and `text` values (checks.md).
 

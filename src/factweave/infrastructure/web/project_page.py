@@ -14,8 +14,9 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
+from factweave.application.profiles import ListProfiles
 from factweave.application.progress import ImportProgressBoard
-from factweave.application.projects import DeleteProject
+from factweave.application.projects import ChooseProfile, DeleteProject, ReadProjectProfile
 from factweave.domain.documents import (
     Document,
     DocumentAlreadyExistsError,
@@ -28,9 +29,12 @@ from factweave.domain.documents import (
     FileTooLargeError,
     InvalidDocumentNameError,
 )
+from factweave.domain.facts import ProfileLockedError
+from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectImportingError, ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration, format_progress
 from factweave.infrastructure.web.i18n import error_text, t, tn
+from factweave.infrastructure.web.profile_page import profile_badge, profile_choice
 from factweave.infrastructure.web.theme import back_link, card, page_column, status_pill
 
 REFRESH_SECONDS = 1.0
@@ -58,6 +62,9 @@ class ProjectPageUseCases:
     delete_document: DeleteDocument
     delete_project: DeleteProject
     import_progress: ImportProgressBoard
+    read_project_profile: ReadProjectProfile
+    choose_profile: ChooseProfile
+    list_profiles: ListProfiles
 
 
 class ProjectPage:
@@ -72,6 +79,9 @@ class ProjectPage:
         self._delete_document = use_cases.delete_document
         self._delete_project = use_cases.delete_project
         self._import_progress = use_cases.import_progress
+        self._read_project_profile = use_cases.read_project_profile
+        self._choose_profile = use_cases.choose_profile
+        self._list_profiles = use_cases.list_profiles
         self._max_upload_mb = max_upload_mb
 
     def render(self, name: str) -> None:
@@ -102,6 +112,7 @@ class ProjectPage:
                         icon="delete_outline",
                         on_click=lambda: self._confirm_project_deletion(page, project),
                     ).props("outline no-caps color=negative").mark("delete-project")
+            self._profile_section(project)
             with card("w-full p-0 overflow-hidden"):
                 with ui.row().classes(
                     "w-full items-center justify-between px-4 py-3 bg-slate-50 border-b "
@@ -284,6 +295,42 @@ class ProjectPage:
                                 on_click=partial(delete, document),
                             ).props("flat dense no-caps size=sm color=negative").mark("delete")
         return rows
+
+    def _profile_section(self, project: ProjectName) -> None:
+        """The project's profile, and the select changing it while it has no entity."""
+
+        @ui.refreshable
+        def section() -> None:
+            current = self._read_project_profile.execute(project)
+            with ui.row().classes("w-full items-center gap-4 flex-wrap"):
+                profile_badge(self._read_project_profile, project)
+                ui.space()
+                binding = current.binding
+                select = profile_choice(
+                    self._list_profiles, None if binding is None else binding.name
+                ).classes("w-72")
+                if current.locked:
+                    select.disable()
+                    reason = ProfileLockedError(project, current.entity_count)
+                    ui.label(error_text(reason)).classes("text-xs text-slate-500").mark(
+                        "profile-locked"
+                    )
+
+                def choose() -> None:
+                    chosen = select.value
+                    if not chosen or (binding is not None and binding.name == chosen):
+                        return
+                    try:
+                        self._choose_profile.execute(project, str(chosen))
+                    except (ProfileLockedError, ProfileNotFoundError) as error:
+                        ui.notify(error_text(error), type="negative")
+                    else:
+                        ui.notify(t("profile.chosen", profile=chosen), type="positive")
+                    section.refresh()
+
+                select.on_value_change(choose)
+
+        section()
 
     async def _confirm_project_deletion(self, page: ui.column, project: ProjectName) -> None:
         with page, ui.dialog() as dialog, card("p-5 gap-3 min-w-80"):

@@ -158,18 +158,19 @@ class AlertNotOpenError(Exception):
 
 
 class CheckRunner(Protocol):
-    """The check implementations of core, by check id of the profiles."""
+    """The check implementations of core, by profile and check id: an implementation
+    serves the profiles it declares, a generic one serves every profile."""
 
-    def implemented(self) -> Set[str]:
-        """The check ids core can run."""
+    def implemented(self, profile: str) -> Set[str]:
+        """The check ids core can run for this profile."""
         ...
 
     def run(
         self, project: ProjectName, profile: Profile, checks: Sequence[CheckSpec]
     ) -> list[AlertFinding]:
-        """Run these checks (all implemented) on the facts and relations of the project
-        that are not rejected; severity comes from each check unless its rule says
-        otherwise."""
+        """Run these checks (all implemented for the profile) on the facts and
+        relations of the project that are not rejected; severity comes from each check
+        unless its rule says otherwise."""
         ...
 
 

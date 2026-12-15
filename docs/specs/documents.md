@@ -270,7 +270,8 @@ converted document is not.
 ## Storage
 - `projects/<name>/db.sqlite`, tables `document`, `fragment` and `docling_document`
   (one converted document per imported document), and the tables of facts.
-- The database is created on the first upload of the project, never just to read.
+- The database is created with the project (projects.md), or on the first upload of a
+  project created without it; never just to read.
 - Schema versioned with `PRAGMA user_version` (ADR 0004). An older database is
   upgraded when it is opened, before foreign keys are enforced. Each migration takes
   the write lock and reads the version again under it, so two connections opening the

@@ -1,8 +1,10 @@
 """The check implementations of core (spec: docs/specs/checks.md).
 
-Each check id of a profile maps to one function here. The facts and relations that are
-not rejected (nor their entity) are read from the project database in one pass; each
-check compares them in Python and returns its findings. Checks never write.
+Each check id of a profile maps to one function here, for the profiles that function
+declares serving (IMPLEMENTATIONS); a generic function serves every profile. The facts
+and relations that are not rejected (nor their entity) are read from the project
+database in one pass; each check compares them in Python and returns its findings.
+Checks never write.
 """
 
 import json
@@ -616,27 +618,71 @@ def _reference_varies(data: _Data, check: CheckSpec) -> list[AlertFinding]:
 
 type CheckFunction = Callable[[_Data, CheckSpec], list[AlertFinding]]
 
-CHECKS: dict[str, CheckFunction] = {
-    "weights_sum_to_100": _weights_sum_to_100,
-    "subcriteria_match_parent": _subcriteria_match_parent,
-    "cited_document_missing_from_dce": _cited_document_missing_from_dce,
-    "tax_basis_mismatch": _tax_basis_mismatch,
-    "reference_varies": _reference_varies,
-    "conflicting_values": _conflicting_values,
-    "mission_scope_consistent": _mission_scope_consistent,
-    "single_source": _single_source,
-    "deadline_order": _deadline_order,
-}
+TENDER: frozenset[str] = frozenset({"tender"})
+
+
+@dataclass(frozen=True)
+class CheckImplementation:
+    """The code of one check id, for the profiles it serves."""
+
+    check_id: str
+    function: CheckFunction
+    profiles: frozenset[str] | None
+    """The profiles whose check of that id it runs; None for a generic check, run for
+    every profile declaring the id."""
+
+
+IMPLEMENTATIONS: tuple[CheckImplementation, ...] = (
+    CheckImplementation("weights_sum_to_100", _weights_sum_to_100, TENDER),
+    CheckImplementation("subcriteria_match_parent", _subcriteria_match_parent, TENDER),
+    CheckImplementation(
+        "cited_document_missing_from_dce", _cited_document_missing_from_dce, TENDER
+    ),
+    CheckImplementation("tax_basis_mismatch", _tax_basis_mismatch, TENDER),
+    CheckImplementation("reference_varies", _reference_varies, TENDER),
+    CheckImplementation("conflicting_values", _conflicting_values, None),
+    CheckImplementation("mission_scope_consistent", _mission_scope_consistent, TENDER),
+    CheckImplementation("single_source", _single_source, TENDER),
+    CheckImplementation("deadline_order", _deadline_order, TENDER),
+)
+
+
+class CheckRegistry:
+    """Implementations keyed by (profile, check id); a generic one is found for any
+    profile that has no implementation of its own for the id."""
+
+    def __init__(self, implementations: Iterable[CheckImplementation]) -> None:
+        self._specific: dict[tuple[str, str], CheckFunction] = {}
+        self._generic: dict[str, CheckFunction] = {}
+        for implementation in implementations:
+            check_id = implementation.check_id
+            if implementation.profiles is None:
+                if check_id in self._generic:
+                    raise ValueError(f"generic check {check_id} implemented twice")
+                self._generic[check_id] = implementation.function
+            for profile in implementation.profiles or ():
+                if (profile, check_id) in self._specific:
+                    raise ValueError(f"check {profile}.{check_id} implemented twice")
+                self._specific[profile, check_id] = implementation.function
+
+    def find(self, profile: str, check_id: str) -> CheckFunction | None:
+        return self._specific.get((profile, check_id)) or self._generic.get(check_id)
+
+    def implemented(self, profile: str) -> frozenset[str]:
+        own = {check_id for name, check_id in self._specific if name == profile}
+        return frozenset(own | set(self._generic))
 
 
 class SqliteCheckRunner:
-    """Runs the checks of CHECKS on a project database."""
+    """Runs the checks of a registry (IMPLEMENTATIONS by default) on a project
+    database."""
 
-    def __init__(self, projects_root: Path) -> None:
+    def __init__(self, projects_root: Path, registry: CheckRegistry | None = None) -> None:
         self._root = projects_root
+        self._registry = registry or CheckRegistry(IMPLEMENTATIONS)
 
-    def implemented(self) -> frozenset[str]:
-        return frozenset(CHECKS)
+    def implemented(self, profile: str) -> frozenset[str]:
+        return self._registry.implemented(profile)
 
     def run(
         self, project: ProjectName, profile: Profile, checks: Sequence[CheckSpec]
@@ -645,7 +691,13 @@ class SqliteCheckRunner:
         if not checks or not path.exists():
             return []
         data = _load(path, profile)
-        return [finding for check in checks for finding in CHECKS[check.id](data, check)]
+        findings = []
+        for check in checks:
+            function = self._registry.find(profile.name, check.id)
+            if function is None:
+                raise ValueError(f"check {profile.name}.{check.id} has no implementation")
+            findings.extend(function(data, check))
+        return findings
 
 
 def warn_unimplemented_checks(profiles: ProfileRepository, runner: SqliteCheckRunner) -> None:

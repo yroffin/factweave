@@ -20,13 +20,16 @@ from factweave.application.documents import (
 from factweave.application.facts import ListFacts, ProposeFacts, ReadFactsOverview
 from factweave.application.graph import DescribeGraph, QueryGraph, ViewGraph
 from factweave.application.locks import ProjectLocks
-from factweave.application.profiles import GetProfile, ListProfiles
+from factweave.application.profiles import GetProfile, ListProfiles, ReadProfileDetails
 from factweave.application.progress import ImportProgressBoard
 from factweave.application.projects import (
+    ChooseProfile,
     CreateProject,
     DeleteProject,
     ListProjects,
+    ListProjectSummaries,
     PurgeDeletedProjects,
+    ReadProjectProfile,
 )
 from factweave.application.reading import (
     GetFragments,
@@ -57,6 +60,7 @@ from factweave.infrastructure.web.document_page import DocumentPage, DocumentPag
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.graph_page import GraphPage, GraphPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
+from factweave.infrastructure.web.profile_page import ProfilePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.web.tools_page import ToolsPage
 from factweave.infrastructure.word_normalization import WordNormalizingConverter
@@ -75,8 +79,11 @@ def build_app() -> FastAPI:
     )
     board = ImportProgressBoard(SystemClock())  # where running imports stand
 
-    home_page = HomePage(ListProjects(projects), CreateProject(projects))
     locks = ProjectLocks()  # one per core: uploads, re-imports and deletions take it
+    read_project_profile = ReadProjectProfile(facts)
+    home_page = HomePage(
+        ListProjects(projects), CreateProject(projects, profiles, facts), ListProfiles(profiles)
+    )
     graphs = GrafeoGraphStore(settings.projects_dir, profiles, SystemClock())  # ADR 0010
     project_page = ProjectPage(
         ProjectPageUseCases(
@@ -90,6 +97,9 @@ def build_app() -> FastAPI:
             delete_document=DeleteDocument(store, files, locks),
             delete_project=DeleteProject(projects, store, locks, graphs),
             import_progress=board,
+            read_project_profile=read_project_profile,
+            choose_profile=ChooseProfile(profiles, facts, locks),
+            list_profiles=ListProfiles(profiles),
         ),
         settings.max_upload_mb,
     )
@@ -102,6 +112,7 @@ def build_app() -> FastAPI:
             read_docling_json=ReadDoclingJson(store),
             read_docling_items=ReadDoclingItems(store),
             locate_fragment=LocateFragment(store),
+            read_project_profile=read_project_profile,
         )
     )
     checks = SqliteCheckRunner(settings.projects_dir)
@@ -121,6 +132,7 @@ def build_app() -> FastAPI:
             list_documents=ListDocuments(store),
             run_checks=run_checks,
             list_alerts=list_alerts,
+            read_project_profile=read_project_profile,
         )
     )
     alerts_page = AlertsPage(
@@ -130,11 +142,12 @@ def build_app() -> FastAPI:
             list_alerts=list_alerts,
             dismiss_alert=DismissAlert(alerts, SystemClock(), locks),
             get_fragments=GetFragments(store),
+            read_project_profile=read_project_profile,
         )
     )
     mcp = create_mcp_server(
         McpUseCases(
-            list_projects=ListProjects(projects),
+            list_projects=ListProjectSummaries(projects, facts),
             open_project=OpenProject(projects),
             list_documents=ListDocuments(store),
             outline_document=OutlineDocument(store),
@@ -142,7 +155,7 @@ def build_app() -> FastAPI:
             search_fragments=SearchFragments(store),
             get_fragments=GetFragments(store),
             list_profiles=ListProfiles(profiles),
-            get_profile=GetProfile(profiles),
+            get_profile=GetProfile(profiles, facts),
             propose_facts=ProposeFacts(profiles, facts, SystemClock(), locks),
             list_facts=ListFacts(facts, profiles),
             run_checks=run_checks,
@@ -158,9 +171,11 @@ def build_app() -> FastAPI:
             query_graph=QueryGraph(graphs),
             list_facts=ListFacts(facts, profiles),
             get_fragments=GetFragments(store),
+            read_project_profile=read_project_profile,
         )
     )
     tools_page = ToolsPage(mcp)
+    profile_page = ProfilePage(ReadProfileDetails(profiles, checks))
 
     def on_startup() -> None:
         PurgeDeletedProjects(projects).execute()
@@ -176,6 +191,7 @@ def build_app() -> FastAPI:
             alerts_page,
             tools_page,
             graph_page,
+            profile_page,
         ),
         mcp,
         on_startup=on_startup,

@@ -26,6 +26,7 @@ from factweave.domain.facts import (
     ProfileBinding,
     ProfileMismatchError,
     ProfileVersionError,
+    ProjectUnboundError,
     Proposal,
     ProposalRejectedError,
     ProposedEntity,
@@ -113,6 +114,30 @@ def test_a_project_bound_to_a_profile_refuses_another(store: InMemoryFactStore) 
     with pytest.raises(ProfileMismatchError, match="Project demo uses profile tender"):
         propose(store).execute(DEMO, "audit", VIGY)
     assert len(store.runs_written) == 1
+
+
+def test_without_profile_the_project_profile_is_used(store: InMemoryFactStore) -> None:
+    store.bind_profile(DEMO, ProfileBinding("audit", 1))
+    propose(store).execute(DEMO, None, VIGY)
+    assert store.bound_profile(DEMO) == ProfileBinding("audit", 1)
+    assert len(store.runs_written) == 1
+
+
+def test_a_named_profile_must_be_the_project_profile(store: InMemoryFactStore) -> None:
+    store.bind_profile(DEMO, ProfileBinding("audit", 1))
+    with pytest.raises(ProfileMismatchError, match="Project demo uses profile audit"):
+        propose(store).execute(DEMO, "tender", VIGY)
+    assert store.runs_written == []
+
+
+def test_an_unbound_project_needs_a_profile(store: InMemoryFactStore) -> None:
+    with pytest.raises(
+        ProjectUnboundError,
+        match="Project demo has no profile: choose one in the UI or pass profile",
+    ):
+        propose(store).execute(DEMO, None, VIGY)
+    assert store.runs_written == []
+    assert store.bindings == {}
 
 
 def test_an_unknown_profile(store: InMemoryFactStore) -> None:

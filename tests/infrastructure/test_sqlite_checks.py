@@ -26,7 +26,9 @@ from factweave.domain.projects import ProjectName
 from factweave.domain.review import ReviewDecision
 from factweave.infrastructure.sqlite_alerts import SqliteAlertStore
 from factweave.infrastructure.sqlite_checks import (
-    CHECKS,
+    IMPLEMENTATIONS,
+    CheckImplementation,
+    CheckRegistry,
     SqliteCheckRunner,
     warn_unimplemented_checks,
 )
@@ -465,18 +467,107 @@ def test_tax_basis_mismatch(project: Project) -> None:
     )
 
 
-def test_every_implemented_check_is_in_the_tender_profile() -> None:
+def test_every_implemented_check_is_in_the_tender_profile(tmp_path: Path) -> None:
     checks = {check.id for check in YamlProfileRepository(PROFILES).get("tender").checks}
-    assert set(CHECKS) <= checks
-    assert checks - set(CHECKS) == {"required_document_without_listing", "unresolved_reference"}
+    implemented = SqliteCheckRunner(tmp_path).implemented("tender")
+    assert implemented <= checks
+    assert checks - implemented == {"required_document_without_listing", "unresolved_reference"}
 
 
-def test_unimplemented_checks_are_logged_at_startup(
+def test_unimplemented_checks_are_logged_at_startup_per_profile(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING):
         warn_unimplemented_checks(YamlProfileRepository(PROFILES), SqliteCheckRunner(tmp_path))
-    assert [r.getMessage() for r in caplog.records] == [
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages[-2:] == [
         "Check tender.required_document_without_listing has no implementation: checks_run skips it",
         "Check tender.unresolved_reference has no implementation: checks_run skips it",
     ]
+    architecture = [m for m in messages if m.startswith("Check architecture.")]
+    assert len(architecture) == 10
+    assert not any("conflicting_values" in m for m in messages)
+
+
+# ---------------------------------------------------------------- checks per profile
+
+OTHER_YAML = """\
+profile: other
+version: 1
+description: Another domain reusing tender check ids.
+vocabularies:
+  kind: [a, b]
+entity_types:
+  consultation:
+    attributes:
+      reference: {type: string}
+      procedure: {type: string}
+checks:
+  - {id: single_source, severity: warning, description: Not the tender rule.}
+  - {id: conflicting_values, severity: warning, description: Generic.}
+"""
+
+
+def test_tender_checks_serve_tender_and_conflicting_values_every_profile(tmp_path: Path) -> None:
+    runner = SqliteCheckRunner(tmp_path)
+    assert "single_source" in runner.implemented("tender")
+    assert runner.implemented("architecture") == {"conflicting_values"}
+    assert runner.implemented("other") == {"conflicting_values"}
+
+
+def test_a_profile_reusing_a_tender_check_id_does_not_run_the_tender_code(
+    tmp_path: Path,
+) -> None:
+    profiles_dir = tmp_path / "profiles"
+    profiles_dir.mkdir()
+    (profiles_dir / "other.yaml").write_text(OTHER_YAML, encoding="utf-8")
+    project = Project(tmp_path / "projects", "multi")
+    first = project.document("rc.pdf", [1])
+    project.document("ae.pdf", [1])
+    profiles = YamlProfileRepository(profiles_dir)
+    project.propose = ProposeFacts(profiles, project.facts, FixedClock(), ProjectLocks())
+    project.run = RunChecks(
+        profiles,
+        project.facts,
+        SqliteCheckRunner(tmp_path / "projects"),
+        project.alerts,
+        FixedClock(),
+        ProjectLocks(),
+    )
+    project.propose.execute(
+        project.name,
+        "other",
+        Proposal(
+            entities=(ProposedEntity("cons", "consultation", "Consultation"),),
+            facts=(ProposedFactLine(EntityRef(key="cons"), "reference", "R-1", first[0]),),
+        ),
+    )
+    result = project.run.execute(project.name)
+    assert result.check_ids == ("conflicting_values",)
+    assert result.skipped == ("single_source",)
+    assert project.alerts_of() == []
+    # The tender code, were it registered for this profile, would raise an alert here.
+    [tender_single_source] = [i for i in IMPLEMENTATIONS if i.check_id == "single_source"]
+    registry = CheckRegistry(
+        [CheckImplementation("single_source", tender_single_source.function, frozenset({"other"}))]
+    )
+    project.run = RunChecks(
+        profiles,
+        project.facts,
+        SqliteCheckRunner(tmp_path / "projects", registry),
+        project.alerts,
+        FixedClock(),
+        ProjectLocks(),
+    )
+    project.run.execute(project.name)
+    [alert] = project.alerts_of()
+    assert alert.check_id == "single_source"
+
+
+def test_a_check_implemented_twice_for_a_profile_is_refused() -> None:
+    [conflicting] = [i for i in IMPLEMENTATIONS if i.check_id == "conflicting_values"]
+    with pytest.raises(ValueError, match="generic check conflicting_values implemented twice"):
+        CheckRegistry([conflicting, conflicting])
+    tender = CheckImplementation("x", conflicting.function, frozenset({"tender"}))
+    with pytest.raises(ValueError, match=r"check tender\.x implemented twice"):
+        CheckRegistry([tender, tender])

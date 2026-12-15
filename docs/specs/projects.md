@@ -9,8 +9,9 @@ per project (ADR 0001); nothing is shared between projects.
 - A project is a sub-folder `PROJECTS_DIR/<name>/`. Its name is the folder name.
 - A project folder contains:
   - `files/`: the original files of its documents;
-  - `db.sqlite`: its documents and fragments, created on the first upload
-    (see documents.md);
+  - `db.sqlite`: its profile binding, documents, fragments, facts and alerts, created
+    with the project (a project created without profile gets it on its first upload,
+    profile choice or write);
   - `graph.grafeo`: the graph projection of `db.sqlite`, created by the first graph
     read and rebuilt from it (see graph.md); never backed up.
 - `core` is the only service that writes to `PROJECTS_DIR`.
@@ -28,13 +29,26 @@ per project (ADR 0001); nothing is shared between projects.
 - If `PROJECTS_DIR` does not exist, it is created and the list is empty.
 
 ## Create a project
-- Input: a name.
+- Input: a name and a profile (one of the loaded profiles, see profiles.md).
 - If the name breaks the format rule, the project is refused with an invalid-name
   error and nothing is written.
 - If a project with that name already exists, the project is refused with an
   already-exists error and nothing is written.
-- Otherwise, creates `PROJECTS_DIR/<name>/files/`. The project then appears in the
-  list.
+- If no profile has that name, the project is refused with `Profile <name> not found`
+  and nothing is written.
+- Otherwise, creates `PROJECTS_DIR/<name>/files/` and `db.sqlite`, and binds the
+  project to the profile: its name and loaded version (facts.md, Profile of a
+  project). The project then appears in the list.
+
+## Profile of a project
+- A project is bound to one profile, or to none when it was created before profiles
+  were chosen at creation and has never been written to.
+- A person may choose the profile of a project, or change it, while the project has
+  no entity (whatever their status). The choice binds the project to the profile's
+  name and loaded version.
+- Once the project has an entity, the choice is refused with
+  `Project <name> has <n> entities: its profile cannot change`.
+- The choice holds the project lock, so no proposal adds an entity meanwhile.
 
 ## Delete a project
 - Input: a project name. Offered in the UI only, never over MCP.

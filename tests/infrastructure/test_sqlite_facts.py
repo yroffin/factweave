@@ -81,7 +81,28 @@ def test_reading_never_creates_the_database(facts: SqliteFactStore, tmp_path: Pa
     assert facts.fact_sources(DEMO, {1}) == set()
     assert facts.count_entities(DEMO, FactFilter()) == 0
     assert facts.entities(DEMO, FactFilter(), 0, 20) == []
+    assert facts.entity_count(DEMO) == 0
     assert not (tmp_path / "demo" / "db.sqlite").exists()
+
+
+def test_bind_profile_creates_the_database_and_replaces_the_binding(
+    facts: SqliteFactStore, tmp_path: Path
+) -> None:
+    (tmp_path / "demo" / "files").mkdir(parents=True)
+    facts.bind_profile(DEMO, ProfileBinding("architecture", 1))
+    assert (tmp_path / "demo" / "db.sqlite").exists()
+    assert facts.bound_profile(DEMO) == ProfileBinding("architecture", 1)
+    facts.bind_profile(DEMO, TENDER)
+    assert facts.bound_profile(DEMO) == TENDER
+    assert facts.entity_count(DEMO) == 0
+
+
+def test_entity_count_counts_every_entity(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    first, second = imported(documents, "rc.pdf")
+    facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    assert facts.entity_count(DEMO) == 2
 
 
 def test_write_stores_a_run_its_entities_facts_and_relations(

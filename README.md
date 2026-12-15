@@ -54,23 +54,23 @@ http://localhost:9000/tools.
 
 ### Example: extract facts with an MCP agent
 
-1. Open http://localhost:9000, create a project (e.g. `vigy`), and upload its documents
-   until their status is `imported`.
+1. Open http://localhost:9000, create a project (e.g. `vigy`) with its profile (e.g.
+   `tender`), and upload its documents until their status is `imported`.
 2. Ask your MCP-connected agent (Antigravity, Claude Code, etc.) to run the analysis:
 
-   > Analyze project `vigy` using the `factweave` MCP tools and the `tender` profile.
+   > Analyze project `vigy` using the `factweave` MCP tools and the project's profile.
    > Follow the profile `method`, check already stored facts and any rejection notes,
    > locate relevant fragments via outlines and search, and store the extracted
    > entities, facts and relations with `facts_propose` (each citing its `fragment_id`).
 
 3. Behind the scenes, the agent calls the MCP tools in sequence:
-   - `documents_list(project="vigy")` and `profile_read(name="tender")` to inspect the
-     imported files and extraction rules;
+   - `projects_list()`, `profile_read(project="vigy")` and `documents_list(project="vigy")`
+     to learn the project's profile, its extraction rules and the imported files;
    - `facts_list(project="vigy")` to see what is already stored (and any `review_note`
      from previous rejections);
    - `document_outline`, `fragments_search`, and `fragments_get` / `fragments_read` to
      read only the relevant sections;
-   - `facts_propose(project="vigy", profile="tender", ...)` to store everything as
+   - `facts_propose(project="vigy", ...)` to store everything as
      `proposed` (all-or-nothing, returning line-by-line errors if anything violates the
      profile).
 4. Review and validate the proposed facts in the UI on
@@ -96,7 +96,8 @@ requirements.txt       <- generated from uv.lock, used by the Dockerfile; never 
 docker-compose.yml     <- services `core` and `ingest`
 ingest/Dockerfile      <- official docling-serve image plus the chunker's tokenizer
 Dockerfile             <- image of `core` (pip install -r requirements.txt)
-profiles/              <- business profiles (tender.yaml), loaded at startup
+profiles/              <- business profiles (tender.yaml, architecture.yaml), loaded at
+                          startup; mounted into `core` by compose (restart, no rebuild)
 src/factweave/         <- domain, application, infrastructure, main.py (ADR 0002)
 tests/                 <- one folder per layer, plus architecture/ and support/ (fakes)
 .env.example           <- every environment variable, with defaults or CHANGE_ME

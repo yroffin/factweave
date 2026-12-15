@@ -31,6 +31,20 @@ from factweave.infrastructure.fragment_search import MATCH_END, MATCH_START, fts
 
 DATABASE_FILE = "db.sqlite"
 
+
+def _bump_graph_source(table: str) -> tuple[str, ...]:
+    """Triggers bumping graph_source_version on every insert, update or delete of a
+    table. Written out in migration 9: never change them, add a migration instead."""
+    return tuple(
+        f"""
+        CREATE TRIGGER graph_source_{table}_{event.lower()} AFTER {event} ON {table} BEGIN
+            UPDATE graph_source_version SET value = value + 1 WHERE id = 1;
+        END
+        """
+        for event in ("INSERT", "UPDATE", "DELETE")
+    )
+
+
 # Migration N brings the schema from version N-1 to N. Never edit a released migration.
 MIGRATIONS: tuple[tuple[str, ...], ...] = (
     (
@@ -214,6 +228,23 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             UNIQUE (check_id, fact_ids)
         )
         """,
+    ),
+    (
+        # Source of the graph projection (spec: graph.md, Rebuild): a counter bumped by
+        # every change to what the graph holds; the graph stores the value it was built
+        # from, and is rebuilt when they differ.
+        """
+        CREATE TABLE graph_source_version (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            value INTEGER NOT NULL
+        )
+        """,
+        "INSERT INTO graph_source_version (id, value) VALUES (1, 0)",
+        *_bump_graph_source("document"),
+        *_bump_graph_source("entity"),
+        *_bump_graph_source("fact"),
+        *_bump_graph_source("relation"),
+        *_bump_graph_source("alert"),
     ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)

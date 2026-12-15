@@ -19,6 +19,7 @@ from factweave.application.documents import (
     UploadDocument,
 )
 from factweave.application.facts import ListFacts, ProposeFacts, ReadFactsOverview
+from factweave.application.graph import DescribeGraph, QueryGraph, ViewGraph
 from factweave.application.locks import ProjectLocks
 from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.progress import ImportProgressBoard
@@ -38,6 +39,7 @@ from factweave.application.review import (
 )
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
+from factweave.infrastructure.grafeo_graph import GrafeoGraphStore
 from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
 from factweave.infrastructure.sqlite_alerts import SqliteAlertStore
 from factweave.infrastructure.sqlite_checks import SqliteCheckRunner
@@ -47,6 +49,7 @@ from factweave.infrastructure.web.alerts_page import AlertsPage, AlertsPageUseCa
 from factweave.infrastructure.web.app import Shell
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
+from factweave.infrastructure.web.graph_page import GraphPage, GraphPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.web.tools_page import ToolsPage
@@ -68,6 +71,9 @@ class UiWorld:
     run_checks: RunChecks
     """Runs the checks like checks_run over MCP."""
     alerts: SqliteAlertStore
+    graphs: GrafeoGraphStore
+    review: ReviewFact
+    """Reviews a fact like the Facts page."""
 
 
 @pytest.fixture
@@ -85,6 +91,8 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
         files = FileSystemDocumentFiles(tmp_path)
         home = HomePage(ListProjects(projects), CreateProject(projects))
         locks = ProjectLocks()
+        profiles = YamlProfileRepository(PROFILES)
+        graphs = GrafeoGraphStore(tmp_path, profiles, clock)
         board = ImportProgressBoard(clock)
         project_page = ProjectPage(
             ProjectPageUseCases(
@@ -96,7 +104,7 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 import_document=ImportDocument(store, files, converter, board),
                 reimport_document=ReimportDocument(store, locks),
                 delete_document=DeleteDocument(store, files, locks),
-                delete_project=DeleteProject(projects, store, locks),
+                delete_project=DeleteProject(projects, store, locks, graphs),
                 import_progress=board,
             ),
             max_upload_mb,
@@ -113,7 +121,6 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
             )
         )
         facts = SqliteFactStore(tmp_path)
-        profiles = YamlProfileRepository(PROFILES)
         alerts = SqliteAlertStore(tmp_path)
         run_checks = RunChecks(profiles, facts, SqliteCheckRunner(tmp_path), alerts, clock, locks)
         list_alerts = ListAlerts(alerts)
@@ -157,12 +164,25 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 list_facts=ListFacts(facts, profiles),
                 run_checks=run_checks,
                 list_alerts=list_alerts,
+                describe_graph=DescribeGraph(graphs),
+                query_graph=QueryGraph(graphs),
             )
         )
         tools_page = ToolsPage(mcp)
+        graph_page = GraphPage(
+            GraphPageUseCases(
+                open_project=OpenProject(projects),
+                view_graph=ViewGraph(graphs),
+                query_graph=QueryGraph(graphs),
+                list_facts=ListFacts(facts, profiles),
+                get_fragments=GetFragments(store),
+            )
+        )
         return UiWorld(
             tmp_path,
-            Shell(home, project_page, document_page, facts_page, alerts_page, tools_page),
+            Shell(
+                home, project_page, document_page, facts_page, alerts_page, tools_page, graph_page
+            ),
             converter,
             store,
             clock,
@@ -170,6 +190,8 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
             propose,
             run_checks,
             alerts,
+            graphs,
+            ReviewFact(facts, clock, locks),
         )
 
     return make

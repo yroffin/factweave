@@ -96,6 +96,8 @@ async def test_lists_the_tools_only_facts_propose_and_checks_run_write(world: Mc
         "fragments_get",
         "fragments_read",
         "fragments_search",
+        "graph_query",
+        "graph_schema",
         "profile_read",
         "profiles_list",
         "projects_list",
@@ -917,3 +919,91 @@ async def test_checks_run_on_a_project_without_facts_or_unknown(world: McpWorld)
     result = await world.call("checks_run", project="demo")
     assert (result["checks"], result["total"]) == ([], 0)
     assert "Project missing not found" in await world.error("checks_run", project="missing")
+
+
+async def test_graph_schema_describes_the_projection(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    proposal = pro_already_done_but_remunerated(ids)
+    await world.call("facts_propose", project="demo", profile="tender", **proposal)
+    await world.call("checks_run", project="demo")
+    schema = await world.call("graph_schema", project="demo")
+    labels = {label["label"]: label for label in schema["labels"]}
+    assert {name: label["count"] for name, label in labels.items()} == {
+        "Alert": 1,
+        "Document": 1,
+        "Entity": 1,
+        "Fragment": 2,
+        "mission_element": 1,
+    }
+    assert {"already_done", "code", "entity_id", "remunerated"} <= set(
+        labels["mission_element"]["properties"]
+    )
+    assert {edge["type"]: edge["count"] for edge in schema["edge_types"]} == {
+        "FLAGS": 1,
+        "PART_OF": 2,
+        "SOURCED_FROM": 3,
+    }
+    assert (schema["nodes"], schema["edges"]) == (5, 6)
+    assert len(schema["examples"]) == 5
+    assert (world.root / "demo" / "graph.grafeo").is_file()
+    assert "Project missing not found" in await world.error("graph_schema", project="missing")
+
+
+async def test_graph_query_returns_rows_nodes_and_edges(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    proposal = pro_already_done_but_remunerated(ids)
+    created = await world.call("facts_propose", project="demo", profile="tender", **proposal)
+    pro = created["entity_ids"]["pro"]
+    examples = (await world.call("graph_schema", project="demo"))["examples"]
+    result = await world.call("graph_query", project="demo", query=examples[0]["query"])
+    assert result == {
+        "columns": ["code", "inc", "done", "rem", "opt"],
+        "rows": [["PRO", [], [True], [True], []]],
+        "truncated": False,
+    }
+    result = await world.call(
+        "graph_query",
+        project="demo",
+        query="MATCH (m:mission_element)-[s:SOURCED_FROM {attribute: 'remunerated'}]->(f) "
+        "RETURN m, s, f.pages",
+    )
+    [[node, edge, pages]] = result["rows"]
+    assert node == {
+        "key": f"entity:{pro}",
+        "labels": ["Entity", "mission_element"],
+        "entity_id": pro,
+        "label": "PRO (CCAP)",
+        "type": "mission_element",
+        "status": "proposed",
+    }
+    assert (edge["type"], edge["source"], edge["target"]) == (
+        "SOURCED_FROM",
+        f"entity:{pro}",
+        f"fragment:{ids[1]}",
+    )
+    assert (edge["attribute"], edge["status"], pages) == ("remunerated", "proposed", [1])
+    gql = await world.call(
+        "graph_query", project="demo", query="MATCH (d:Document) RETURN d.file_name", language="gql"
+    )
+    assert gql["rows"] == [["rc.pdf"]]
+
+
+async def test_graph_query_is_read_only_and_bounded(world: McpWorld) -> None:
+    world.project("demo")
+    message = await world.error("graph_query", project="demo", query="CREATE (:X)")
+    assert message.endswith(": graph_query is read-only")
+    message = await world.error(
+        "graph_query", project="demo", query="LOAD CSV FROM 'file:///etc/passwd' AS l RETURN l"
+    )
+    assert "no external access" in message
+    message = await world.error("graph_query", project="demo", query="MATCH (n RETURN n")
+    assert "syntax error" in message
+    result = await world.call(
+        "graph_query", project="demo", query="UNWIND range(1, 501) AS x RETURN x", limit=500
+    )
+    assert (len(result["rows"]), result["truncated"]) == (500, True)
+    message = await world.error("graph_query", project="demo", query="RETURN 1", limit=501)
+    assert message.endswith("limit: must be between 1 and 500, got 501")
+    message = await world.error("graph_query", project="demo", query="RETURN 1", language="sql")
+    assert message.endswith("language: must be one of cypher, gql, got 'sql'")
+    assert table(world, "SELECT COUNT(*) FROM entity") == [(0,)]

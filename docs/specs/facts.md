@@ -189,6 +189,8 @@ fragments can be neither deleted nor re-imported (see documents.md).
 - Schema version 7 adds `reviewed_at` (`TEXT`) and `review_note` (`TEXT`) on `fact` and
   `relation` and an index on `fact(run_id)`.
 - Schema version 8 adds the table `alert` (checks.md, Storage).
+- Schema version 9 adds the counter `graph_source_version` and its triggers (graph.md,
+  Rebuild).
 
 - Ids are given in increasing order and never given again.
 - `fact.fragment_id` and `relation.fragment_id` are foreign keys to `fragment`.

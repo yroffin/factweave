@@ -51,6 +51,8 @@ frozenlist==1.8.0
     # via
     #   aiohttp
     #   aiosignal
+grafeo==0.6.3
+    # via factweave
 h11==0.16.0
     # via
     #   httpcore
@@ -162,6 +164,10 @@ rpds-py==2026.9.1
     #   referencing
 simple-websocket==1.1.0
     # via python-engineio
+solvor==0.6.3 ; python_full_version < '3.13'
+    # via grafeo
+solvor==1.1.0 ; python_full_version >= '3.13'
+    # via grafeo
 sse-starlette==3.7.2
     # via mcp
 starlette==1.10.0

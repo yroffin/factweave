@@ -18,6 +18,7 @@ from factweave.application.documents import (
     UploadDocument,
 )
 from factweave.application.facts import ListFacts, ProposeFacts, ReadFactsOverview
+from factweave.application.graph import DescribeGraph, QueryGraph, ViewGraph
 from factweave.application.locks import ProjectLocks
 from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.progress import ImportProgressBoard
@@ -43,6 +44,7 @@ from factweave.application.review import (
 from factweave.infrastructure.docling_serve import DoclingServeConverter
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles, SystemClock
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
+from factweave.infrastructure.grafeo_graph import GrafeoGraphStore
 from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
 from factweave.infrastructure.settings import Settings
 from factweave.infrastructure.sqlite_alerts import SqliteAlertStore
@@ -53,6 +55,7 @@ from factweave.infrastructure.web.alerts_page import AlertsPage, AlertsPageUseCa
 from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
+from factweave.infrastructure.web.graph_page import GraphPage, GraphPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.web.tools_page import ToolsPage
@@ -74,6 +77,7 @@ def build_app() -> FastAPI:
 
     home_page = HomePage(ListProjects(projects), CreateProject(projects))
     locks = ProjectLocks()  # one per core: uploads, re-imports and deletions take it
+    graphs = GrafeoGraphStore(settings.projects_dir, profiles, SystemClock())  # ADR 0010
     project_page = ProjectPage(
         ProjectPageUseCases(
             open_project=OpenProject(projects),
@@ -84,7 +88,7 @@ def build_app() -> FastAPI:
             import_document=ImportDocument(store, files, converter, board),
             reimport_document=ReimportDocument(store, locks),
             delete_document=DeleteDocument(store, files, locks),
-            delete_project=DeleteProject(projects, store, locks),
+            delete_project=DeleteProject(projects, store, locks, graphs),
             import_progress=board,
         ),
         settings.max_upload_mb,
@@ -143,6 +147,17 @@ def build_app() -> FastAPI:
             list_facts=ListFacts(facts, profiles),
             run_checks=run_checks,
             list_alerts=list_alerts,
+            describe_graph=DescribeGraph(graphs),
+            query_graph=QueryGraph(graphs),
+        )
+    )
+    graph_page = GraphPage(
+        GraphPageUseCases(
+            open_project=OpenProject(projects),
+            view_graph=ViewGraph(graphs),
+            query_graph=QueryGraph(graphs),
+            list_facts=ListFacts(facts, profiles),
+            get_fragments=GetFragments(store),
         )
     )
     tools_page = ToolsPage(mcp)
@@ -153,7 +168,16 @@ def build_app() -> FastAPI:
         warn_unimplemented_checks(profiles, checks)
 
     return create_app(
-        Shell(home_page, project_page, document_page, facts_page, alerts_page, tools_page),
+        Shell(
+            home_page,
+            project_page,
+            document_page,
+            facts_page,
+            alerts_page,
+            tools_page,
+            graph_page,
+        ),
         mcp,
         on_startup=on_startup,
+        on_shutdown=graphs.close_all,
     )

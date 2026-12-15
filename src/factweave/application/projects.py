@@ -2,6 +2,7 @@
 
 from factweave.application.locks import ProjectLocks
 from factweave.domain.documents import DocumentStatus, DocumentStore
+from factweave.domain.graph import GraphStore
 from factweave.domain.projects import (
     ProjectAlreadyExistsError,
     ProjectImportingError,
@@ -39,7 +40,7 @@ class CreateProject:
 
 
 class DeleteProject:
-    """Delete a project and all its data, for good.
+    """Delete a project and all its data, its graph included, for good.
 
     Raises ProjectNotFoundError or ProjectImportingError; nothing changes then.
     """
@@ -49,10 +50,12 @@ class DeleteProject:
         repository: ProjectRepository,
         store: DocumentStore,
         locks: ProjectLocks | None = None,
+        graphs: GraphStore | None = None,
     ) -> None:
         self._repository = repository
         self._store = store
         self._locks = locks or ProjectLocks()
+        self._graphs = graphs
 
     def execute(self, raw_name: str) -> ProjectName:
         try:
@@ -65,6 +68,8 @@ class DeleteProject:
             documents = self._store.list(name)
             if any(d.status is DocumentStatus.IMPORTING for d in documents):
                 raise ProjectImportingError(name)
+            if self._graphs is not None:
+                self._graphs.close(name)  # its file goes with the project folder
             self._repository.delete(name)
         return name
 

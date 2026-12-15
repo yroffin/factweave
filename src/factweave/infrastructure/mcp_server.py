@@ -1,13 +1,15 @@
 """MCP server of core: tools reading projects, documents, fragments, profiles and facts,
 and facts_propose, the only one that writes.
 
-checks_run writes alerts only, never facts.
+checks_run writes alerts only, never facts. graph_query runs read-only queries on the
+graph projection of a project.
 
 Spec: docs/specs/mcp.md. Tools are stateless: every tool working on a project takes its
 name (ADR 0005). They are sync: the SDK runs them in a worker thread, so SQLite never
 blocks the event loop.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -34,6 +36,7 @@ from factweave.application.facts import (
     ProposeFacts,
     parse_status,
 )
+from factweave.application.graph import DescribeGraph, QueryGraph
 from factweave.application.profiles import GetProfile, ListProfiles
 from factweave.application.projects import ListProjects
 from factweave.application.reading import (
@@ -68,6 +71,16 @@ from factweave.domain.facts import (
     ProposedEntity,
     ProposedFactLine,
     ProposedRelation,
+)
+from factweave.domain.graph import (
+    DEFAULT_ROWS,
+    MAX_ROWS,
+    MAX_VALUE_LENGTH,
+    GraphEdge,
+    GraphNode,
+    GraphQueryError,
+    GraphRebuildError,
+    GraphValue,
 )
 from factweave.domain.profiles import Profile, ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
@@ -395,6 +408,54 @@ def _alert_page_out(page: AlertPage) -> AlertPageOut:
     )
 
 
+class GraphLabelOut(BaseModel):
+    label: str
+    count: int
+    properties: list[str]
+
+
+class GraphEdgeTypeOut(BaseModel):
+    type: str
+    count: int
+
+
+class GraphExampleOut(BaseModel):
+    title: str
+    query: str
+
+
+class GraphSchemaOut(BaseModel):
+    built_at: datetime
+    source_version: int
+    nodes: int
+    edges: int
+    labels: list[GraphLabelOut]
+    edge_types: list[GraphEdgeTypeOut]
+    examples: list[GraphExampleOut]
+
+
+class GraphQueryOut(BaseModel):
+    columns: list[str]
+    rows: list[list[Any]]
+    truncated: bool
+
+
+def _graph_json(value: GraphValue) -> Any:  # noqa: ANN401
+    """A result value as JSON: a node as {key, labels, key properties}, an edge as
+    {type, source, target, key properties} (source and target are node keys)."""
+    if isinstance(value, GraphNode):
+        properties = {name: _graph_json(item) for name, item in value.properties.items()}
+        return {"key": value.key, "labels": list(value.labels), **properties}
+    if isinstance(value, GraphEdge):
+        properties = {name: _graph_json(item) for name, item in value.properties.items()}
+        return {"type": value.type, "source": value.source, "target": value.target, **properties}
+    if isinstance(value, list):
+        return [_graph_json(item) for item in value]
+    if isinstance(value, Mapping):
+        return {name: _graph_json(item) for name, item in value.items()}
+    return value
+
+
 def _ref(raw: EntityRefIn) -> EntityRef:
     return EntityRef(key=raw) if isinstance(raw, str) else EntityRef(entity_id=raw)
 
@@ -496,6 +557,8 @@ class McpUseCases:
     list_facts: ListFacts
     run_checks: RunChecks
     list_alerts: ListAlerts
+    describe_graph: DescribeGraph
+    query_graph: QueryGraph
 
 
 def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
@@ -843,5 +906,80 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         except InvalidArgumentError as error:
             raise ToolError(str(error)) from error
         return _alert_page_out(page)
+
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Describe the graph of a project, to write graph_query queries: node labels "
+            "with their counts and property names, edge types with their counts, and "
+            "example Cypher queries on this schema. The graph is a read-only projection "
+            "of the stored data, rebuilt when it changed: one node per entity that is not "
+            "rejected, labelled Entity and its type (e.g. :mission_element), with "
+            "entity_id, label, type, status and one property per attribute of its facts "
+            "not rejected (a list and <attribute>_conflict: true when they disagree, a "
+            "list for a many attribute, <attribute>_unit for money and durations; an "
+            "attribute named label, type, status or entity_id is attr_<name>); Document "
+            "(document_id, file_name); Fragment (fragment_id, position, pages, headings, "
+            "excerpt), only the cited ones; Alert (alert_id, check_id, severity, message), "
+            "open ones only. Edges: each relation with its profile type (fragment_id, "
+            "status); (Entity)-[:SOURCED_FROM {attribute, fact_id, status}]->(Fragment); "
+            "(Fragment)-[:PART_OF]->(Document); (Alert)-[:FLAGS]->(Entity)."
+        ),
+    )
+    def graph_schema(project: str) -> GraphSchemaOut:
+        name = open_project(project)
+        try:
+            schema = use_cases.describe_graph.execute(name)
+        except GraphRebuildError as error:
+            raise ToolError(str(error)) from error
+        return GraphSchemaOut(
+            built_at=schema.info.built_at,
+            source_version=schema.info.source_version,
+            nodes=schema.info.nodes,
+            edges=schema.info.edges,
+            labels=[
+                GraphLabelOut(
+                    label=label.label, count=label.count, properties=list(label.properties)
+                )
+                for label in schema.labels
+            ],
+            edge_types=[
+                GraphEdgeTypeOut(type=edge.type, count=edge.count) for edge in schema.edge_types
+            ],
+            examples=[
+                GraphExampleOut(title=example.title, query=example.query)
+                for example in schema.examples
+            ],
+        )
+
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "Run a read-only query on the graph of a project (graph_schema describes it "
+            "and gives examples): one pattern instead of several lookups, e.g. which "
+            "criteria evaluate which documents, which mission elements disagree, which "
+            "fragments support an entity. language: cypher (default) or gql. "
+            f"limit: 1 to {MAX_ROWS} rows, default {DEFAULT_ROWS}; truncated: true when "
+            "more rows were left out (add filters or aggregate). A node comes back as "
+            "{key, labels, key properties}, an edge as {type, source, target, key "
+            "properties}: return properties (n.code) to see the others. Strings longer "
+            f"than {MAX_VALUE_LENGTH} characters are cut. Writes and access outside the "
+            "graph are refused; errors give the engine's message. Facts are written "
+            "with facts_propose, never through the graph."
+        ),
+    )
+    def graph_query(
+        project: str, query: str, language: str = "cypher", limit: int = DEFAULT_ROWS
+    ) -> GraphQueryOut:
+        name = open_project(project)
+        try:
+            result = use_cases.query_graph.execute(name, query, language, limit)
+        except (InvalidArgumentError, GraphQueryError, GraphRebuildError) as error:
+            raise ToolError(str(error)) from error
+        return GraphQueryOut(
+            columns=list(result.columns),
+            rows=[[_graph_json(value) for value in row] for row in result.rows],
+            truncated=result.truncated,
+        )
 
     return server

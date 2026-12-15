@@ -284,7 +284,8 @@ converted document is not.
   fragments already stored; triggers update it whenever fragments are inserted or
   deleted (import, re-import, document deletion). Version 6 adds the tables of facts
   (`project_profile`, `run`, `entity`, `fact`, `relation`, see facts.md); documents and
-  fragments are left as they are.
+  fragments are left as they are. Version 9 adds the counter `graph_source_version`
+  and the triggers bumping it (graph.md, Rebuild).
 - A database newer than `core` is refused with
   `<path> has schema version <n>; this core knows up to <m>`. As every project
   database is opened at startup (see Statuses), `core` then does not start.

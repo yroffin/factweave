@@ -10,7 +10,9 @@ per project (ADR 0001); nothing is shared between projects.
 - A project folder contains:
   - `files/`: the original files of its documents;
   - `db.sqlite`: its documents and fragments, created on the first upload
-    (see documents.md).
+    (see documents.md);
+  - `graph.grafeo`: the graph projection of `db.sqlite`, created by the first graph
+    read and rebuilt from it (see graph.md); never backed up.
 - `core` is the only service that writes to `PROJECTS_DIR`.
 
 ## Project name
@@ -40,7 +42,8 @@ per project (ADR 0001); nothing is shared between projects.
   (`Project <name> not found`), or when one of its documents is `importing`
   (`Project <name> has a document importing`). The check and the deletion hold the
   project's lock (see documents.md, Concurrent changes).
-- Otherwise the project folder is renamed in one step to
+- Otherwise the project's open graph is closed, then the project folder (its
+  `graph.grafeo` included) is renamed in one step to
   `PROJECTS_DIR/.deleted-<name>-<UTC timestamp>/`, then removed with all its content.
   From the rename on, the project is not listed and every use of it answers
   `Project <name> not found`.

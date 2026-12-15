@@ -4,7 +4,7 @@
 Claude Code...) can read the projects, store the facts it extracts and run the checks.
 The AI runs in the client; `core` never calls a model (ADR 0001). Every tool is
 read-only except `facts_propose`, which writes facts, and `checks_run`, which writes
-alerts.
+alerts. `graph_query` runs read-only queries on the graph projection (graph.md).
 
 ## Endpoint
 - Streamable HTTP on `/mcp` of the `core` app: `http://localhost:9000/mcp` with docker
@@ -28,7 +28,8 @@ A failed call is an MCP tool error (`isError: true`) whose text is
 - `limit: must be between 1 and 50, got <n>`, `offset: must be 0 or more, got <n>`;
 - `query: no word to search`, `fragment_ids: must hold 1 to 20 ids, got <n>`;
 - `Project <name> uses profile <profile>`, a refused proposal and the other errors of
-  `facts_propose`, `facts_list` and `alerts_list` (see below).
+  `facts_propose`, `facts_list`, `alerts_list` and `graph_query` (see below);
+- `Graph rebuild failed: <reason>`: the graph could not be rebuilt (graph.md).
 
 ## Reading strategy
 The server instructions and the tool descriptions tell the client how to read a
@@ -231,3 +232,36 @@ Response:
 An unknown severity fails with
 `severity: must be one of info, warning, error, got '<severity>'`. Listing never
 creates the project database.
+
+### `graph_schema(project)`
+Describes the graph of the project (graph.md), rebuilt first if its source changed.
+The tool description explains the projection (labels, properties, edges) so the client
+can write queries.
+
+Response:
+- `built_at`, `source_version`: when and from which counter value the graph was built;
+- `nodes`, `edges`: its size (the `Meta` node not counted);
+- `labels`: each node label, by name, with `count` and `properties` (every property
+  name of its nodes, sorted);
+- `edge_types`: each edge type, by name, with `count`;
+- `examples`: the 5 example queries of graph.md, each with `title` and `query`.
+
+### `graph_query(project, query, language?, limit?)`
+Runs a read-only query on the graph of the project (graph.md, Queries), rebuilt first
+if its source changed.
+
+| Argument   | Default  | Meaning                                  |
+|------------|----------|------------------------------------------|
+| `query`    |          | The query text                           |
+| `language` | `cypher` | `cypher` or `gql`                        |
+| `limit`    | `100`    | At most that many rows, from 1 to 500    |
+
+Response:
+- `columns`: the column names, in order;
+- `rows`: one list of values per row, in column order; a node is
+  `{key, labels, <key properties>}`, an edge `{type, source, target, <key properties>}`
+  (source and target are node keys);
+- `truncated`: true when the query returned more rows than `limit`.
+
+Errors: `graph_query is read-only` for a write; Grafeo's message for an access outside
+the graph or any other failure (syntax...); the argument errors of graph.md.

@@ -17,8 +17,8 @@ Every page shares:
 - a header with the application name `factweave`, linking to the home page, and a
   `Tools` link to `/tools`;
 - a content area, routed in the browser (`/`, `/projects/<name>`,
-  `/projects/<name>/documents/<id>`, `/projects/<name>/facts`, `/projects/<name>/alerts`
-  and `/tools`).
+  `/projects/<name>/documents/<id>`, `/projects/<name>/facts`, `/projects/<name>/alerts`,
+  `/projects/<name>/graph` and `/tools`).
 
 ## Home page (`/`)
 
@@ -42,7 +42,8 @@ Every page shares:
 
 ## Project page (`/projects/<name>`)
 - A link `← Projects` back to the home page, then the project name as title, a `Facts`
-  link to `/projects/<name>/facts`, and a `Delete project` button.
+  link to `/projects/<name>/facts`, a `Graph` link to `/projects/<name>/graph`, and a
+  `Delete project` button.
 - An unknown project shows `Project <name> not found`.
 
 ### Delete project
@@ -230,6 +231,59 @@ MCP).
   `Cancel` and `Dismiss`; `Cancel` or closing changes nothing. `Undo` (dismissed alert)
   makes it open again and clears the note. A refusal is shown as a notification.
 - Actions run off the NiceGUI event loop.
+
+## Graph page (`/projects/<name>/graph`)
+The project as a graph (graph.md), filtered, with a query box. Every graph read runs
+off the NiceGUI event loop, with a spinner next to the title: it may rebuild the graph
+first. A failed rebuild shows `Graph rebuild failed: <reason>`.
+- A link `← <project>` back to the project page, then `Graph of <project>` as title,
+  `Rebuilt <date time> · <n> nodes · <n> edges`, and `Facts` and `Alerts` links.
+- An unknown project shows `Project <name> not found`.
+
+### Filters (left)
+- `Entity types`: one checkbox per entity type present in the graph, then `Alert`
+  (open alerts). Only `issue` and `Alert` are checked when the page opens.
+- `Status`: `proposed` and `validated`, both checked.
+- `Only with alerts or conflicts`: keeps the entities an open alert flags or with an
+  attribute in conflict.
+- `Show fragments and documents` (off): adds the fragments cited by the entities
+  shown, and their documents.
+- `Around the selected node`: `whole graph` (default), `1 step`, `2 steps` or
+  `3 steps`: keeps the nodes at most that many edges away from the selected node,
+  among those the other filters keep.
+- Every change redraws the view.
+
+### View (centre)
+- A force-directed graph (ECharts, series `graph`): one colour per entity type, and
+  for `Alert`, `Fragment` and `Document`, with a legend; nodes are captioned with
+  their label (file name for a document, check id for an alert, `#<id>` for a
+  fragment); edges are arrows whose type shows on hover. Only the edges between nodes
+  shown are drawn.
+- With no node: `No node matches the filters.` Above 300 nodes, nothing is drawn and
+  the page says `<n> nodes match: more than 300. Filter first.`
+
+### Node panel (right)
+Clicking a node selects it (centre of `Around the selected node`) and opens a panel:
+its caption, kind and `Close`;
+- for an entity: its status, then each attribute with its values, each value with one
+  source button `<file_name> #<fragment_id>` per fact opening the source panel (as on
+  the Facts page), and a link `Open in the Facts page` to
+  `/projects/<name>/facts?entities=<id>`;
+- for another node: its properties; for a fragment, `Open the fragment` opens it in
+  the source panel;
+- `Alerts`: `<severity> · <message>` for each open alert flagging it.
+
+### Query box (bottom)
+- `Query (Cypher)`: a text area, `Examples` (a menu of the 5 example queries of
+  graph.md, choosing one fills the text area) and `Run`.
+- The result shows `<n> row(s)`, `(truncated)` when cut at 100 rows, and a table of
+  the columns: a node as `(:<labels>) <caption>`, an edge as
+  `[:<type>] <source key> → <target key>`, lists in `[...]`.
+- When the result holds nodes, `Show in the view` draws exactly those nodes (and the
+  ends of its edges) with the edges between them; `Back to the filters` returns to the
+  filtered view.
+- An error shows its message under the text area (`graph_query is read-only` for a
+  write, Grafeo's message otherwise).
 
 ## Tools page (`/tools`)
 A Swagger-like explorer over the MCP tools exposed by `core`, running every call

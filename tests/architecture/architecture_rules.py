@@ -74,3 +74,18 @@ def main_imports(src: Path) -> list[str]:
             if name == MAIN_MODULE or name.startswith(MAIN_MODULE + "."):
                 violations.append(f"{path.relative_to(src)}: {name}")
     return sorted(set(violations))
+
+
+GRAPH_ENGINE = "grafeo"
+"""Imported in infrastructure only (ADR 0010): domain and application use GraphStore."""
+
+
+def graph_engine_imports(src: Path) -> list[str]:
+    """`file: module` for every import of grafeo in the domain or the application."""
+    violations = []
+    for layer in ("domain", "application"):
+        for path in _python_files(src / "factweave" / layer):
+            for name in _imported_modules(path, src):
+                if name.split(".")[0] == GRAPH_ENGINE:
+                    violations.append(f"{path.relative_to(src)}: {name}")
+    return sorted(set(violations))

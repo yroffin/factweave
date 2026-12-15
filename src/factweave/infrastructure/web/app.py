@@ -11,6 +11,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from factweave.infrastructure.web.alerts_page import AlertsPage
 from factweave.infrastructure.web.document_page import DocumentPage
 from factweave.infrastructure.web.facts_page import FactsPage
+from factweave.infrastructure.web.graph_page import GraphPage
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.project_page import ProjectPage
 from factweave.infrastructure.web.theme import apply_theme
@@ -28,6 +29,7 @@ class Shell:
         facts_page: FactsPage,
         alerts_page: AlertsPage,
         tools_page: ToolsPage,
+        graph_page: GraphPage,
     ) -> None:
         self._home_page = home_page
         self._project_page = project_page
@@ -35,6 +37,7 @@ class Shell:
         self._facts_page = facts_page
         self._alerts_page = alerts_page
         self._tools_page = tools_page
+        self._graph_page = graph_page
 
     def render(self) -> None:
         apply_theme()
@@ -60,6 +63,7 @@ class Shell:
                 "/projects/{name}/documents/{document_id}": self._document_page.render,
                 "/projects/{name}/facts": self._facts_page.render,
                 "/projects/{name}/alerts": self._alerts_page.render,
+                "/projects/{name}/graph": self._graph_page.render,
                 "/tools": self._tools_page.render,
             }
         )
@@ -80,7 +84,12 @@ class McpWithoutTrailingSlash:
         await self._app(scope, receive, send)
 
 
-def create_app(shell: Shell, mcp: MCPServer, on_startup: Callable[[], object]) -> FastAPI:
+def create_app(
+    shell: Shell,
+    mcp: MCPServer,
+    on_startup: Callable[[], object],
+    on_shutdown: Callable[[], object] = lambda: None,
+) -> FastAPI:
     """FastAPI app with the MCP server on /mcp and NiceGUI on every other path."""
     # Stateless: no MCP session state, each request stands alone (ADR 0005).
     # Default transport security: only localhost Host headers are accepted.
@@ -91,7 +100,10 @@ def create_app(shell: Shell, mcp: MCPServer, on_startup: Callable[[], object]) -
         # A mounted app does not run its own lifespan: run the MCP session manager here.
         async with mcp.session_manager.run():
             on_startup()
-            yield
+            try:
+                yield
+            finally:
+                on_shutdown()
 
     app = FastAPI(lifespan=lifespan)
     app.mount(MCP_PATH, mcp_app)

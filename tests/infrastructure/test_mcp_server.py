@@ -8,9 +8,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx2
 import pytest
-from mcp import Client
+from mcp import Client, MCPError
 from mcp.client.streamable_http import streamable_http_client
 from nicegui.testing.general import nicegui_reset_globals
 
@@ -128,6 +129,17 @@ async def test_other_hosts_are_refused(world: McpWorld) -> None:
         content=b"{}",
     )
     assert response.status_code == 421
+
+
+async def test_subscriptions_listen_is_refused(world: McpWorld) -> None:
+    # A listen stream stays open until the client leaves: uvicorn would wait for it on
+    # shutdown and on every --reload.
+    with anyio.fail_after(5):
+        async with Client(streamable_http_client(f"{BASE_URL}/mcp", http_client=world.http)) as c:
+            assert c.protocol_version == "2026-07-28"
+            with pytest.raises(MCPError, match="Method not found"):
+                async with c.listen(tools_list_changed=True):
+                    pass
 
 
 async def test_projects_list(world: McpWorld) -> None:

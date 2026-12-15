@@ -14,6 +14,9 @@ alerts.
 - No authentication.
 - Stateless (ADR 0005): no MCP session state; every tool but `projects_list`,
   `profiles_list` and `profile_read` names its project in a `project` argument.
+- No server-to-client stream: `subscriptions/listen` answers `Method not found`. The
+  tool list never changes and nothing is pushed, so no response stays open and `core`
+  stops (or reloads) without waiting for connected clients.
 
 ## Errors
 A failed call is an MCP tool error (`isError: true`) whose text is

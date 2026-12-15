@@ -510,6 +510,10 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             "extracted. Store what you extract with facts_propose: every fact cites a "
             "fragment_id. Call facts_list first to see what is already stored."
         ),
+        # No subscriptions/listen: the tools never change and nothing is pushed to
+        # clients. A listen stream stays open until the client leaves, and uvicorn waits
+        # for it on shutdown and on every --reload.
+        subscriptions=False,
     )
 
     def open_project(project: str) -> ProjectName:

@@ -197,6 +197,24 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "ALTER TABLE relation ADD COLUMN review_note TEXT",
         "CREATE INDEX fact_run ON fact (run_id)",
     ),
+    (
+        # Alerts of the deterministic checks (spec: checks.md). An alert is known by its
+        # check and its facts: fact_ids is the sorted JSON array of their ids.
+        """
+        CREATE TABLE alert (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            check_id TEXT NOT NULL,
+            severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'error')),
+            message TEXT NOT NULL,
+            fact_ids TEXT NOT NULL,
+            entity_ids TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            dismissed_at TEXT,
+            dismiss_note TEXT,
+            UNIQUE (check_id, fact_ids)
+        )
+        """,
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

@@ -24,6 +24,11 @@ WRITE_WARNING = (
     "This tool writes a real run and proposed facts into the target project. "
     "Human review stays on the Facts page."
 )
+CHECKS_WARNING = (
+    "This tool replaces the alerts of the target project; it never writes facts. "
+    "Dismissing alerts stays on the Alerts page."
+)
+_WARNINGS = {"checks_run": CHECKS_WARNING}
 _SELECTED = "bg-indigo-50 text-indigo-700 font-medium"
 _READ_ONLY_TREE = {"readOnly": True, "mode": "tree", "mainMenuBar": False}
 
@@ -207,7 +212,9 @@ class ToolsPage:
                     "text-amber-900 px-3 py-2 rounded-lg"
                 ):
                     ui.icon("warning_amber", size="sm").classes("text-amber-600")
-                    ui.label(WRITE_WARNING).classes("text-xs font-medium").mark("write-warning")
+                    ui.label(_WARNINGS.get(tool.name, WRITE_WARNING)).classes(
+                        "text-xs font-medium"
+                    ).mark("write-warning")
 
         schema = tool.input_schema
         properties: dict[str, Any] = schema.get("properties", {})

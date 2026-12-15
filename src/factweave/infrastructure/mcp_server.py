@@ -1,6 +1,8 @@
 """MCP server of core: tools reading projects, documents, fragments, profiles and facts,
 and facts_propose, the only one that writes.
 
+checks_run writes alerts only, never facts.
+
 Spec: docs/specs/mcp.md. Tools are stateless: every tool working on a project takes its
 name (ADR 0005). They are sync: the SDK runs them in a worker thread, so SQLite never
 blocks the event loop.
@@ -15,6 +17,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
+from factweave.application.checks import (
+    DEFAULT_ALERTS_PER_LIST,
+    MAX_ALERTS_PER_LIST,
+    ListAlerts,
+    RunChecks,
+    parse_severity,
+)
 from factweave.application.documents import ListDocuments, OpenProject
 from factweave.application.facts import (
     DEFAULT_ENTITIES_PER_LIST,
@@ -41,6 +50,7 @@ from factweave.application.reading import (
     ReadFragments,
     SearchFragments,
 )
+from factweave.domain.checks import Alert, AlertFilter, AlertPage, SeverityCounts
 from factweave.domain.documents import (
     DocumentNotFoundError,
     FragmentFilter,
@@ -65,6 +75,9 @@ from factweave.domain.projects import ProjectName, ProjectNotFoundError
 _READ_ONLY = ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False)
 _WRITES = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+)
+_RUNS_CHECKS = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
 )
 
 type ValueIn = str | int | float | bool | list[str] | None
@@ -297,6 +310,91 @@ class EntityPageOut(BaseModel):
     next_offset: int | None
 
 
+class AlertFactOut(BaseModel):
+    fact_id: int
+    entity_id: int
+    attribute: str
+    fragment_id: int
+    document: str
+    """File name of the document holding the fragment."""
+    status: str
+
+
+class AlertOut(BaseModel):
+    alert_id: int
+    check_id: str
+    severity: str
+    message: str
+    facts: list[AlertFactOut]
+    """The facts producing the alert; their fragments are its sources."""
+    entity_ids: list[int]
+    proposed_facts: int
+    """How many of its facts are still proposed (not reviewed by a person)."""
+    dismissed_at: datetime | None
+    dismiss_note: str | None
+
+
+class AlertPageOut(BaseModel):
+    alerts: list[AlertOut]
+    total: int
+    next_offset: int | None
+
+
+class SeverityCountsOut(BaseModel):
+    error: int
+    warning: int
+    info: int
+    dismissed: int
+
+
+class ChecksRunOut(BaseModel):
+    checks: list[str]
+    """The checks that ran, in profile order."""
+    counts: SeverityCountsOut
+    """Open alerts by severity, and dismissed alerts."""
+    alerts: list[AlertOut]
+    total: int
+    next_offset: int | None
+
+
+def _alert_out(alert: Alert) -> AlertOut:
+    return AlertOut(
+        alert_id=alert.id,
+        check_id=alert.check_id,
+        severity=alert.severity.value,
+        message=alert.message,
+        facts=[
+            AlertFactOut(
+                fact_id=fact.fact_id,
+                entity_id=fact.entity_id,
+                attribute=fact.attribute,
+                fragment_id=fact.fragment_id,
+                document=fact.document_name,
+                status=fact.status.value,
+            )
+            for fact in alert.facts
+        ],
+        entity_ids=list(alert.entity_ids),
+        proposed_facts=alert.proposed_count,
+        dismissed_at=alert.dismissed_at,
+        dismiss_note=alert.dismiss_note,
+    )
+
+
+def _counts_out(counts: SeverityCounts) -> SeverityCountsOut:
+    return SeverityCountsOut(
+        error=counts.error, warning=counts.warning, info=counts.info, dismissed=counts.dismissed
+    )
+
+
+def _alert_page_out(page: AlertPage) -> AlertPageOut:
+    return AlertPageOut(
+        alerts=[_alert_out(alert) for alert in page.alerts],
+        total=page.total,
+        next_offset=page.next_offset,
+    )
+
+
 def _ref(raw: EntityRefIn) -> EntityRef:
     return EntityRef(key=raw) if isinstance(raw, str) else EntityRef(entity_id=raw)
 
@@ -396,6 +494,8 @@ class McpUseCases:
     get_profile: GetProfile
     propose_facts: ProposeFacts
     list_facts: ListFacts
+    run_checks: RunChecks
+    list_alerts: ListAlerts
 
 
 def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
@@ -681,5 +781,63 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
             total=page.total,
             next_offset=page.next_offset,
         )
+
+    @server.tool(
+        annotations=_RUNS_CHECKS,
+        description=(
+            "Run the deterministic checks of the project's profile (profile_read lists "
+            "them) on the stored facts and relations that are not rejected: they compare "
+            "entities (criteria weights, mission elements of one code across documents, "
+            "deadlines...) without asking an AI. Writes alerts only, never facts; same "
+            "facts, same alerts. Returns the checks run, counts (open alerts by severity, "
+            "and dismissed ones) and the first open alerts, most severe first: each with "
+            "its message, the facts producing it (fact_id, fragment_id, document) and "
+            "proposed_facts (how many are not reviewed yet). Continue with alerts_list "
+            "offset=next_offset. When you judge an alert real, record it as an issue with "
+            "facts_propose, one evidence fact per fragment. Dismissing an alert is done by "
+            "a person in the app."
+        ),
+    )
+    def checks_run(project: str) -> ChecksRunOut:
+        name = open_project(project)
+        try:
+            result = use_cases.run_checks.execute(name)
+        except ProfileNotFoundError as error:
+            raise ToolError(str(error)) from error
+        page = _alert_page_out(result.page)
+        return ChecksRunOut(
+            checks=list(result.check_ids),
+            counts=_counts_out(result.counts),
+            alerts=page.alerts,
+            total=page.total,
+            next_offset=page.next_offset,
+        )
+
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "List the alerts of the last checks_run, most severe first (error, warning, "
+            "info), then by id. Filters: severity (info, warning, error), check_id; "
+            "include_dismissed also lists the alerts a person dismissed (dismissed_at, "
+            f"dismiss_note). limit: 1 to {MAX_ALERTS_PER_LIST}, default "
+            f"{DEFAULT_ALERTS_PER_LIST}; total counts the matching alerts; continue with "
+            "offset=next_offset until it is null."
+        ),
+    )
+    def alerts_list(
+        project: str,
+        severity: str | None = None,
+        check_id: str | None = None,
+        include_dismissed: bool = False,
+        offset: int = 0,
+        limit: int = DEFAULT_ALERTS_PER_LIST,
+    ) -> AlertPageOut:
+        name = open_project(project)
+        try:
+            alert_filter = AlertFilter(parse_severity(severity), check_id, include_dismissed)
+            page = use_cases.list_alerts.execute(name, alert_filter, offset, limit)
+        except InvalidArgumentError as error:
+            raise ToolError(str(error)) from error
+        return _alert_page_out(page)
 
     return server

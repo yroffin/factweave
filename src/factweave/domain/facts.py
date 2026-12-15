@@ -503,7 +503,8 @@ class FactFilter:
     of whose fact values contains it (case and accents ignored). `attribute`, `status`,
     `run_id` and `document_id` (document of the cited fragment) keep the matching facts
     (all but `attribute` the relations too), and only the entities having one.
-    `conflict_only` keeps the attributes in conflict, and only the entities having one."""
+    `conflict_only` keeps the attributes in conflict, and only the entities having one.
+    `entity_ids` keeps those entities only."""
 
     entity_type: str | None = None
     attribute: str | None = None
@@ -512,6 +513,7 @@ class FactFilter:
     document_id: int | None = None
     text: str | None = None
     conflict_only: bool = False
+    entity_ids: frozenset[int] | None = None
 
     @property
     def narrows_facts(self) -> bool:

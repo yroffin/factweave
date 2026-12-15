@@ -206,7 +206,7 @@ def test_a_version_5_database_gets_the_fact_tables_and_keeps_its_documents(
     before = documents.list(DEMO)
     assert [(d.id, d.fragment_count) for d in before] == [(1, 1)]
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
         rows = db.execute("SELECT id, document_id, text FROM fragment").fetchall()
     assert {"project_profile", "run", "entity", "fact", "relation"} <= tables
@@ -317,7 +317,7 @@ def test_a_version_6_database_gets_the_review_columns(tmp_path: Path) -> None:
     facts = SqliteFactStore(tmp_path)
     assert facts.runs(DEMO) == []
     with sqlite3.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 8
         for table in ("fact", "relation"):
             columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
             assert {"reviewed_at", "review_note"} <= columns

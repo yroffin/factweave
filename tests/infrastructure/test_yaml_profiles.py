@@ -40,11 +40,11 @@ def write(folder: Path, text: str, name: str = "mini.yaml") -> Path:
 
 def test_tender_profile_counts() -> None:
     profile = YamlProfileRepository(PROFILES).get("tender")
-    assert profile.version == 3
+    assert profile.version == 4
     assert len(profile.entity_types) == 17
     assert len(profile.relation_types) == 19
     assert len(profile.checks) == 11
-    assert len(profile.method) == 11
+    assert len(profile.method) == 13
     assert profile.method[0] == "Never guess. Leave out an attribute the documents do not state."
 
 
@@ -85,6 +85,14 @@ def test_tender_profile_validates_facts_and_relations() -> None:
     assert validate_relation(profile, "EVALUATES", "milestone", "lot") != []
 
 
+def test_tender_profile_v4_mission_codes_and_naming_rule() -> None:
+    profile = YamlProfileRepository(PROFILES).get("tender")
+    for code in ("AMT", "EP"):
+        assert validate_fact(profile, ProposedFact("mission_element", "code", code)) == []
+    assert any(rule.startswith("Names of organisations and people:") for rule in profile.method)
+    assert any(rule.startswith("Before writing, read facts_list") for rule in profile.method)
+
+
 def test_tender_profile_v3_facts() -> None:
     profile = YamlProfileRepository(PROFILES).get("tender")
     assert validate_fact(profile, ProposedFact("penalty", "amount", 150, "NOT_STATED")) == []
@@ -93,7 +101,7 @@ def test_tender_profile_v3_facts() -> None:
         assert validate_fact(profile, ProposedFact("mission_element", attribute, value)) == []
     [error] = validate_fact(profile, ProposedFact("mission_element", "code", "PROJET"))
     assert error.field == "value"
-    assert error.allowed[:3] == ("ESQ", "DIAG", "APS")
+    assert error.allowed[:4] == ("ESQ", "DIAG", "EP", "APS")
     assert validate_fact(profile, ProposedFact("rule", "mandatory", True)) == []
     assert validate_fact(profile, ProposedFact("rule", "proof", "Visit certificate")) == []
     assert validate_fact(profile, ProposedFact("milestone", "mandatory", True)) == []

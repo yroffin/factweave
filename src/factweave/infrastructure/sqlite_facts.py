@@ -62,6 +62,10 @@ def _entity_where(fact_filter: FactFilter) -> tuple[str, list[object]]:
     if fact_filter.entity_type is not None:
         clauses.append("e.type = ?")
         parameters.append(fact_filter.entity_type)
+    if fact_filter.entity_ids is not None:
+        ids = sorted(fact_filter.entity_ids)
+        clauses.append(f"e.id IN ({_placeholders(len(ids))})" if ids else "0")
+        parameters += ids
     if fact_filter.text is not None and fact_filter.text.strip():
         clauses.append(
             f"({_CONTAINS}(e.label, ?) OR EXISTS (SELECT 1 FROM fact t "

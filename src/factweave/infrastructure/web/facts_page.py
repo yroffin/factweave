@@ -3,15 +3,14 @@
 The only place where a status changes (ADR 0001).
 """
 
-import html
 import json
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
 
 from nicegui import events, run, ui
 
+from factweave.application.checks import ListAlerts, RunChecks
 from factweave.application.documents import ListDocuments, OpenProject
 from factweave.application.facts import (
     EntityOrder,
@@ -27,7 +26,7 @@ from factweave.application.review import (
     ReviewFact,
     ReviewRelation,
 )
-from factweave.domain.documents import DocumentStatus, FragmentNotFoundError
+from factweave.domain.documents import DocumentStatus
 from factweave.domain.facts import (
     Agreement,
     AttributeFacts,
@@ -38,6 +37,7 @@ from factweave.domain.facts import (
     FactStatus,
     Relation,
 )
+from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.domain.review import (
     EntityNotFoundError,
@@ -47,7 +47,10 @@ from factweave.domain.review import (
     ReviewNotAllowedError,
 )
 from factweave.domain.validation import RawValue
+from factweave.infrastructure.web.sources import highlighted, show_source, source_panel
 from factweave.infrastructure.web.theme import back_link, card, page_column
+
+__all__ = ["FactsPage", "FactsPageUseCases", "checks_summary", "format_value", "highlighted"]
 
 ENTITIES_PER_PAGE = 20
 POLL_SECONDS = 5.0
@@ -85,26 +88,11 @@ def format_value(value: RawValue, unit: str | None) -> str:
     return f"{text} {unit}" if unit else text
 
 
-def highlighted(text: str, raw_text: str | None) -> tuple[str, bool]:
-    """The fragment text as HTML (escaped) with the raw text in <mark>, and whether it
-    was found: as written first, else ignoring case and runs of white space."""
-    if raw_text and raw_text.strip():
-        start = text.find(raw_text)
-        end = start + len(raw_text)
-        if start < 0:
-            words = [re.escape(word) for word in raw_text.split()]
-            match = re.search(r"\s+".join(words), text, re.IGNORECASE)
-            start, end = (match.start(), match.end()) if match else (-1, -1)
-        if start >= 0:
-            marked = (
-                html.escape(text[:start])
-                + "<mark>"
-                + html.escape(text[start:end])
-                + "</mark>"
-                + html.escape(text[end:])
-            )
-            return marked, True
-    return html.escape(text), False
+def checks_summary(error: int, warning: int, info: int) -> str:
+    """`Checks run: 1 error, 2 warnings, 0 info`."""
+    plural = "" if error == 1 else "s"
+    warnings = "" if warning == 1 else "s"
+    return f"Checks run: {error} error{plural}, {warning} warning{warnings}, {info} info"
 
 
 @dataclass(frozen=True)
@@ -118,6 +106,8 @@ class FactsPageUseCases:
     review_relation: ReviewRelation
     get_fragments: GetFragments
     list_documents: ListDocuments
+    run_checks: RunChecks
+    list_alerts: ListAlerts
 
 
 @dataclass
@@ -130,6 +120,8 @@ class _View:
     document_id: int | None = None
     text: str = ""
     conflict_only: bool = False
+    entity_ids: frozenset[int] | None = None
+    """Only these entities (`entities` query parameter, from an alert)."""
     offset: int = 0
     total: int = 0
     selected: int | None = None
@@ -150,6 +142,7 @@ class _View:
             document_id=self.document_id,
             text=self.text.strip() or None,
             conflict_only=self.conflict_only,
+            entity_ids=self.entity_ids,
         )
 
 
@@ -163,7 +156,8 @@ class FactsPage:
     def __init__(self, use_cases: FactsPageUseCases) -> None:
         self._use_cases = use_cases
 
-    def render(self, name: str) -> None:
+    def render(self, name: str, entities: str = "") -> None:
+        """`entities` (query parameter): comma-separated entity ids to show only."""
         with page_column("max-w-screen-2xl") as page:
             back_link(f"← {name}", f"/projects/{name}")
             try:
@@ -172,14 +166,27 @@ class FactsPage:
                 with card("w-full p-6"):
                     ui.label(str(error)).classes("text-negative").mark("not-found")
                 return
+            ids = frozenset(int(i) for i in entities.split(",") if i.strip().isdigit())
+            self._body(page, project, ids or None)
+
+    def _body(
+        self, page: ui.column, project: ProjectName, entity_ids: frozenset[int] | None
+    ) -> None:
+        use_cases = self._use_cases
+        view = _View(entity_ids=entity_ids)
+        with ui.row().classes("w-full items-center gap-3"):
             ui.label(f"Facts of {project}").classes(
                 "text-2xl font-semibold tracking-tight text-slate-900"
             )
-            self._body(page, project)
-
-    def _body(self, page: ui.column, project: ProjectName) -> None:
-        use_cases = self._use_cases
-        view = _View()
+            ui.space()
+            ui.link("Alerts", f"/projects/{project}/alerts").classes(
+                "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
+            ).mark("alerts-link")
+            run_checks_button = (
+                ui.button("Run checks", icon="rule")
+                .props("unelevated no-caps color=primary")
+                .mark("run-checks")
+            )
         overview = use_cases.read_overview.execute(project)
         overview_now = overview
         view.seen_run_id = overview.latest_run_id
@@ -272,9 +279,19 @@ class FactsPage:
                                 with ui.row().classes("items-center gap-1"):
                                     ui.label(key).classes("fw-kbd")
                                     ui.label(hint)
+                entity_row: ui.row | None = None
+                if view.entity_ids is not None:
+                    with ui.row().classes(
+                        "w-full items-center gap-2 text-sm text-slate-600"
+                    ) as entity_row:
+                        ui.label(
+                            "Entities " + ", ".join(str(i) for i in sorted(view.entity_ids))
+                        ).classes("font-medium").mark("entity-filter")
+                        ui.button(
+                            "Show all", icon="close", on_click=lambda: clear_entities()
+                        ).props("flat dense no-caps size=sm").mark("clear-entity-filter")
                 cards = ui.column().classes("w-full gap-4").mark("entities")
-            source_panel = ui.column().classes("w-96 shrink-0 sticky top-4").mark("source-panel")
-            source_panel.set_visibility(False)
+            panel = source_panel()
 
         def fill_runs(current: FactsOverview) -> None:
             options: dict[int, str] = {0: "All runs"}
@@ -313,6 +330,7 @@ class FactsPage:
             listed = use_cases.list_facts.execute(
                 project, view.fact_filter(), view.offset, ENTITIES_PER_PAGE, EntityOrder.REVIEW
             )
+            alert_counts = use_cases.list_alerts.open_by_entity(project)
             view.total = listed.total
             first = view.offset + 1 if listed.entities else 0
             counter.text = f"{first}\u2013{view.offset + len(listed.entities)} of {listed.total}"
@@ -333,7 +351,7 @@ class FactsPage:
                         ui.icon("fact_check", size="lg").classes("text-slate-300")
                         ui.label(message).classes("text-sm text-slate-500").mark("no-entity")
                 for item in listed.entities:
-                    self._card(item, actions)
+                    self._card(project, item, actions, alert_counts.get(item.entity.id, 0))
                     for group in item.attributes:
                         for value in group.values:
                             for fact in value.facts:
@@ -379,6 +397,25 @@ class FactsPage:
             view.conflict_only = bool(conflict_box.value)
             view.text = text_input.value or ""
             from_start()
+
+        def clear_entities() -> None:
+            view.entity_ids = None
+            if entity_row is not None:
+                entity_row.set_visibility(False)
+            from_start()
+
+        async def run_all_checks() -> None:
+            run_checks_button.disable()
+            try:
+                result = await run.io_bound(use_cases.run_checks.execute, project)
+            except ProfileNotFoundError as error:
+                ui.notify(str(error), type="negative")
+            else:
+                counts = result.counts
+                ui.notify(checks_summary(counts.error, counts.warning, counts.info))
+                show()
+            finally:
+                run_checks_button.enable()
 
         def go(offset: int, select_last: bool = False) -> None:
             view.offset = offset
@@ -452,57 +489,15 @@ class FactsPage:
 
         async def open_source(fact: Fact) -> None:
             select(fact.id)
-            try:
-                selection = await run.io_bound(
-                    use_cases.get_fragments.execute, project, [fact.fragment_id]
-                )
-            except FragmentNotFoundError as error:
-                ui.notify(str(error), type="negative")
-                return
-            [fragment] = selection.fragments
-            source_panel.clear()
-            with source_panel, card("w-full p-0 overflow-hidden"):
-                with ui.row().classes(
-                    "w-full items-center justify-between px-4 py-3 bg-slate-50 border-b "
-                    "border-slate-100"
-                ):
-                    ui.label(fact.document_name).classes(
-                        "text-base font-semibold text-slate-900"
-                    ).mark("source-document")
-                    ui.button(
-                        "Close", icon="close", on_click=lambda: source_panel.set_visibility(False)
-                    ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
-                        "close-source"
-                    )
-                with ui.column().classes("w-full p-4 gap-3"):
-                    with ui.row().classes("items-center gap-2 text-xs text-slate-500 flex-wrap"):
-                        ui.label(f"#{fragment.id}").classes(
-                            "font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-700"
-                        ).mark("source-fragment-id")
-                        if fragment.pages:
-                            pages = ", ".join(str(page) for page in fragment.pages)
-                            ui.label(f"p. {pages}").classes("tabular-nums").mark("source-pages")
-                        if fragment.headings:
-                            ui.label(" > ".join(fragment.headings)).classes(
-                                "font-medium text-slate-600"
-                            ).mark("source-headings")
-                    content, found = highlighted(fragment.text, fact.raw_text)
-                    ui.html(content).classes(
-                        "fw-source whitespace-pre-wrap text-sm leading-relaxed text-slate-800 "
-                        "bg-slate-50 p-3 rounded-lg border border-slate-200 "
-                        "max-h-[60vh] overflow-y-auto"
-                    ).mark("source-text")
-                    if fact.raw_text and not found:
-                        ui.label("Raw text not found in the fragment").classes(
-                            "text-xs text-warning font-medium"
-                        ).mark("raw-text-not-found")
-                    ui.link(
-                        "Open in the document",
-                        f"/projects/{project}/documents/{fact.document_id}?fragment={fragment.id}",
-                    ).classes(
-                        "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
-                    ).mark("source-link")
-            source_panel.set_visibility(True)
+            await show_source(
+                panel,
+                use_cases.get_fragments,
+                project,
+                document_id=fact.document_id,
+                document_name=fact.document_name,
+                fragment_id=fact.fragment_id,
+                raw_text=fact.raw_text,
+            )
 
         actions = _CardActions(
             review_fact=review_fact,
@@ -547,6 +542,7 @@ class FactsPage:
             banner.set_visibility(False)
 
         refresh_button.on_click(on_refresh)
+        run_checks_button.on_click(run_all_checks)
         previous_button.on_click(lambda: go(max(0, view.offset - ENTITIES_PER_PAGE)))
         next_button.on_click(lambda: go(view.offset + ENTITIES_PER_PAGE))
         for element in (status_select, run_select, document_select, conflict_box, text_input):
@@ -557,7 +553,14 @@ class FactsPage:
         fill_runs(overview)
         show()
 
-    def _card(self, item: EntityAttributes, actions: "_CardActions") -> None:
+    def _card(
+        self,
+        project: ProjectName,
+        item: EntityAttributes,
+        actions: "_CardActions",
+        alerts: int,
+    ) -> None:
+        """`alerts`: open alerts citing the entity, shown as a badge."""
         entity = item.entity
         with card("w-full p-0 overflow-hidden").mark(f"entity-card entity-{entity.id}"):
             with ui.row().classes(
@@ -570,6 +573,11 @@ class FactsPage:
                 ui.badge(entity.type).props("color=primary outline").mark("entity-type")
                 _status_badge(entity.status, f"entity-status entity-{entity.id}")
                 ui.label(f"run {entity.run_id}").classes("text-xs text-slate-500 font-mono")
+                if alerts:
+                    with ui.link(target=f"/projects/{project}/alerts").classes("no-underline"):
+                        ui.badge(
+                            f"{alerts} alert{'' if alerts == 1 else 's'}", color="warning"
+                        ).props("outline").mark(f"alert-badge entity-{entity.id}")
                 ui.space()
                 if entity.status is not FactStatus.REJECTED:
                     ui.button(

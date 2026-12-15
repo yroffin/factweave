@@ -82,10 +82,12 @@ def fragments(count: int) -> list[Fragment]:
     ]
 
 
-async def test_lists_the_tools_only_facts_propose_writes(world: McpWorld) -> None:
+async def test_lists_the_tools_only_facts_propose_and_checks_run_write(world: McpWorld) -> None:
     async with Client(streamable_http_client(f"{BASE_URL}/mcp/", http_client=world.http)) as c:
         tools = (await c.list_tools()).tools
     assert sorted(t.name for t in tools) == [
+        "alerts_list",
+        "checks_run",
         "document_outline",
         "documents_list",
         "facts_list",
@@ -97,7 +99,7 @@ async def test_lists_the_tools_only_facts_propose_writes(world: McpWorld) -> Non
         "profiles_list",
         "projects_list",
     ]
-    readers = [t for t in tools if t.name != "facts_propose"]
+    readers = [t for t in tools if t.name not in ("facts_propose", "checks_run")]
     assert all(t.annotations and t.annotations.read_only_hint for t in readers)
     writer = next(t for t in tools if t.name == "facts_propose").annotations
     assert writer is not None
@@ -105,6 +107,13 @@ async def test_lists_the_tools_only_facts_propose_writes(world: McpWorld) -> Non
         False,
         False,
         False,
+    )
+    checks = next(t for t in tools if t.name == "checks_run").annotations
+    assert checks is not None
+    assert (checks.read_only_hint, checks.destructive_hint, checks.idempotent_hint) == (
+        False,
+        False,
+        True,
     )
 
 
@@ -299,7 +308,7 @@ async def test_profile_read(world: McpWorld) -> None:
     profile = await world.call("profile_read", name="tender")
     assert profile["name"] == "tender"
     assert next(iter(profile)) == "method"
-    assert len(profile["method"]) == 11
+    assert len(profile["method"]) == 13
     assert len(profile["entity_types"]) == 17
     assert len(profile["relation_types"]) == 19
     assert profile["vocabularies"]["tax_basis"] == ["HT", "TTC", "NET_OF_VAT", "NOT_STATED"]
@@ -481,7 +490,7 @@ async def test_facts_propose_stores_the_vigy_consultation(world: McpWorld) -> No
             "proposed",
         )
     ]
-    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 3)]
+    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 4)]
 
 
 async def test_facts_propose_refuses_bad_lines_and_accepts_them_fixed(world: McpWorld) -> None:
@@ -627,25 +636,25 @@ async def test_facts_propose_tender_v3_amounts_and_mission_elements(world: McpWo
     await world.call("facts_propose", project="demo", profile="tender", **v3)
     v3["facts"][2]["value"] = "PROJET"
     assert (
-        "facts[2].value: 'PROJET' is not in vocabulary mission_code (allowed: ESQ, DIAG, APS, "
-        "APD, PRO, ACT, VISA, EXE, DET, AOR, OPC, SSI, OTHER)"
+        "facts[2].value: 'PROJET' is not in vocabulary mission_code (allowed: ESQ, DIAG, EP, "
+        "APS, APD, PRO, ACT, AMT, VISA, EXE, DET, AOR, OPC, SSI, OTHER)"
         in await world.error("facts_propose", project="demo", profile="tender", **v3)
     )
 
 
-async def test_facts_propose_moves_a_project_from_tender_v2_to_v3(world: McpWorld) -> None:
+async def test_facts_propose_moves_a_project_from_tender_v3_to_v4(world: McpWorld) -> None:
     ids = await imported_fragments(world)
     with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
-        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 2)")
+        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 3)")
     await world.call("facts_propose", project="demo", profile="tender", **vigy(ids))
-    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 3)]
+    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 4)]
 
 
 async def test_facts_propose_refuses_a_project_bound_to_a_newer_version(world: McpWorld) -> None:
     ids = await imported_fragments(world)
     with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
-        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 4)")
-    assert "Project demo uses profile tender v4; core has v3" in await world.error(
+        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 5)")
+    assert "Project demo uses profile tender v5; core has v4" in await world.error(
         "facts_propose", project="demo", profile="tender", **vigy(ids)
     )
     assert table(world, "SELECT COUNT(*) FROM run") == [(0,)]
@@ -824,3 +833,75 @@ async def test_facts_list_shows_review_notes(world: McpWorld) -> None:
 class FixedReviewClock:
     def now(self) -> datetime:
         return NOW
+
+
+def pro_already_done_but_remunerated(ids: list[int]) -> dict[str, Any]:
+    return {
+        "entities": [{"key": "pro", "type": "mission_element", "label": "PRO (CCAP)"}],
+        "facts": [
+            {"entity": "pro", "attribute": "code", "value": "PRO", "fragment_id": ids[0]},
+            {"entity": "pro", "attribute": "already_done", "value": True, "fragment_id": ids[0]},
+            {"entity": "pro", "attribute": "remunerated", "value": True, "fragment_id": ids[1]},
+        ],
+    }  # fmt: skip
+
+
+async def test_checks_run_writes_alerts_only_and_is_idempotent(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    proposal = pro_already_done_but_remunerated(ids)
+    await world.call("facts_propose", project="demo", profile="tender", **proposal)
+    facts_before = table(world, "SELECT * FROM fact")
+    result = await world.call("checks_run", project="demo")
+    assert "mission_scope_consistent" in result["checks"]
+    assert "unresolved_reference" not in result["checks"]
+    assert result["counts"] == {"error": 0, "warning": 1, "info": 0, "dismissed": 0}
+    [alert] = result["alerts"]
+    assert (result["total"], result["next_offset"]) == (1, None)
+    assert alert["check_id"] == "mission_scope_consistent"
+    assert alert["severity"] == "warning"
+    assert (
+        alert["message"] == "Mission PRO: already done (rc.pdf p. 1) but remunerated (rc.pdf p. 1)"
+    )
+    assert [
+        (f["fragment_id"], f["document"], f["attribute"], f["status"]) for f in alert["facts"]
+    ] == [
+        (ids[0], "rc.pdf", "already_done", "proposed"),
+        (ids[1], "rc.pdf", "remunerated", "proposed"),
+    ]
+    assert alert["proposed_facts"] == 2
+    assert (alert["dismissed_at"], alert["dismiss_note"]) == (None, None)
+    assert table(world, "SELECT * FROM fact") == facts_before
+    assert await world.call("checks_run", project="demo") == result
+
+
+async def test_alerts_list_filters_and_pages(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    proposal = pro_already_done_but_remunerated(ids)
+    await world.call("facts_propose", project="demo", profile="tender", **proposal)
+    assert (await world.call("alerts_list", project="demo"))["total"] == 0  # not run yet
+    await world.call("checks_run", project="demo")
+    page = await world.call("alerts_list", project="demo", severity="warning", limit=1)
+    assert (len(page["alerts"]), page["total"], page["next_offset"]) == (1, 1, None)
+    assert (await world.call("alerts_list", project="demo", severity="error"))["total"] == 0
+    other = await world.call("alerts_list", project="demo", check_id="conflicting_values")
+    assert other["total"] == 0
+    with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
+        db.execute("UPDATE alert SET dismissed_at = '2026-12-14T09:00:00+00:00'")
+    assert (await world.call("alerts_list", project="demo"))["total"] == 0
+    [dismissed] = (await world.call("alerts_list", project="demo", include_dismissed=True))[
+        "alerts"
+    ]
+    assert dismissed["dismissed_at"].startswith("2026-12-14T09:00:00")
+    assert "severity: must be one of info, warning, error, got 'fatal'" in await world.error(
+        "alerts_list", project="demo", severity="fatal"
+    )
+    assert "limit: must be between 1 and 50, got 0" in await world.error(
+        "alerts_list", project="demo", limit=0
+    )
+
+
+async def test_checks_run_on_a_project_without_facts_or_unknown(world: McpWorld) -> None:
+    world.project("demo")
+    result = await world.call("checks_run", project="demo")
+    assert (result["checks"], result["total"]) == ([], 0)
+    assert "Project missing not found" in await world.error("checks_run", project="missing")

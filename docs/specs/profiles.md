@@ -2,8 +2,9 @@
 
 A profile says what an MCP client may write for one kind of document file: the
 vocabularies, the entity types with their attributes, the relation types and the
-checks. `profiles/tender.yaml` (French public tenders) is the first one. Keys are
-English; French domain terms appear only as vocabulary values (ADR 0001).
+checks. `profiles/tender.yaml` (French public tenders, version 4: 17 entity types, 19
+relation types, 11 checks, 13 method rules) is the first one. Keys are English; French
+domain terms appear only as vocabulary values (ADR 0001).
 
 ## Storage and loading
 - Profiles are the `*.yaml` files of the folder `PROFILES_DIR` (see configuration.md);
@@ -42,6 +43,10 @@ An attribute is `{type, required (default false), vocab, many (default false)}`.
 each, from any fragment; otherwise it has one value, which several fragments may each
 state (one fact per fragment, see facts.md, Checks). `many` is `true` or `false`, nothing else (a string
 such as `"yes"` is refused). Unknown keys are refused at every level.
+
+`checks` are run by `checks_run` when `core` implements them (checks.md); a check
+without implementation is logged at startup and skipped. A check's `severity` is the
+severity of its alerts, unless its rule says otherwise (checks.md).
 
 `method` holds the rules the client follows to turn the documents' wording into values
 (time zone, number format, when to create an entity...). The server serves them with

@@ -1,9 +1,10 @@
 # Spec: MCP server
 
 `core` serves the Model Context Protocol so the user's MCP client (Claude Desktop,
-Claude Code...) can read the projects and store the facts it extracts. The AI runs in
-the client; `core` never calls a model (ADR 0001). Every tool is read-only except
-`facts_propose`, the only one that writes.
+Claude Code...) can read the projects, store the facts it extracts and run the checks.
+The AI runs in the client; `core` never calls a model (ADR 0001). Every tool is
+read-only except `facts_propose`, which writes facts, and `checks_run`, which writes
+alerts.
 
 ## Endpoint
 - Streamable HTTP on `/mcp` of the `core` app: `http://localhost:9000/mcp` with docker
@@ -24,7 +25,7 @@ A failed call is an MCP tool error (`isError: true`) whose text is
 - `limit: must be between 1 and 50, got <n>`, `offset: must be 0 or more, got <n>`;
 - `query: no word to search`, `fragment_ids: must hold 1 to 20 ids, got <n>`;
 - `Project <name> uses profile <profile>`, a refused proposal and the other errors of
-  `facts_propose` and `facts_list` (see below).
+  `facts_propose`, `facts_list` and `alerts_list` (see below).
 
 ## Reading strategy
 The server instructions and the tool descriptions tell the client how to read a
@@ -37,8 +38,9 @@ last resort. They also tell the client to store what it extracts with
 ## Tools
 Each tool returns structured content; a list is returned as `{"result": [...]}`.
 
-The annotations of every tool say it is read-only, idempotent and closed-world, except
-`facts_propose`: not read-only, not destructive, not idempotent, closed-world.
+The annotations of every tool say it is read-only, idempotent and closed-world, except:
+- `facts_propose`: not read-only, not destructive, not idempotent, closed-world;
+- `checks_run`: not read-only, not destructive, idempotent, closed-world.
 
 ### `projects_list()`
 The project names, sorted (see projects.md). `[]` when there is none.
@@ -184,3 +186,45 @@ Response:
 
 `status` is changed only by a person in the UI; `review_note` lets the client see why
 facts or relations were rejected in earlier runs.
+
+### `checks_run(project)`
+Runs every check of the project's profile that `core` implements and stores their
+alerts (see checks.md). Writes alerts only, never facts. A project with no fact runs
+nothing.
+
+Response:
+- `checks`: the check ids run, in profile order;
+- `counts`: `error`, `warning`, `info` (open alerts after the run, every check) and
+  `dismissed`;
+- `alerts`, `total`, `next_offset`: the first 20 open alerts, as in `alerts_list`;
+  continue with `alerts_list(offset=next_offset)`.
+
+Errors: `Project <name> not found`, `Profile <name> not found` (the project's profile is
+no longer loaded).
+
+The tool description tells the client that when it judges an alert real, it records it
+as an `issue` with `facts_propose`, one evidence fact per fragment; dismissing an alert
+is done by a person in the app.
+
+### `alerts_list(project, severity?, check_id?, include_dismissed?, offset?, limit?)`
+The alerts of the project, most severe first, then by id (see checks.md, Alerts).
+
+| Argument            | Default | Meaning                                        |
+|---------------------|---------|------------------------------------------------|
+| `severity`          | none    | `info`, `warning` or `error`                   |
+| `check_id`          | none    | Keep the alerts of that check                  |
+| `include_dismissed` | `false` | Also list the alerts a person dismissed        |
+| `offset`            | `0`     | Skip that many alerts                          |
+| `limit`             | `20`    | At most that many alerts, from 1 to 50         |
+
+Response:
+- `alerts`: each with `alert_id`, `check_id`, `severity`, `message`, `facts` (each with
+  `fact_id`, `entity_id`, `attribute`, `fragment_id`, `document` (file name),
+  `status`), `entity_ids`, `proposed_facts` (how many of its facts are still
+  `proposed`), `dismissed_at` and `dismiss_note` (`null` while open);
+- `total`: number of matching alerts;
+- `next_offset`: the `offset` of the next page; `null` after the last alert.
+
+An unknown severity fails with
+`severity: must be one of info, warning, error, got '<severity>'`. Listing never
+creates the project database.

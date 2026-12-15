@@ -5,6 +5,7 @@ Run with: uvicorn factweave.main:build_app --factory --host 0.0.0.0 --port 9000
 
 from fastapi import FastAPI
 
+from factweave.application.checks import DismissAlert, ListAlerts, RunChecks
 from factweave.application.docling import ReadDoclingItems, ReadDoclingJson
 from factweave.application.documents import (
     DeleteDocument,
@@ -44,8 +45,11 @@ from factweave.infrastructure.filesystem_documents import FileSystemDocumentFile
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
 from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
 from factweave.infrastructure.settings import Settings
+from factweave.infrastructure.sqlite_alerts import SqliteAlertStore
+from factweave.infrastructure.sqlite_checks import SqliteCheckRunner, warn_unimplemented_checks
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.sqlite_facts import SqliteFactStore
+from factweave.infrastructure.web.alerts_page import AlertsPage, AlertsPageUseCases
 from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
@@ -96,6 +100,10 @@ def build_app() -> FastAPI:
             locate_fragment=LocateFragment(store),
         )
     )
+    checks = SqliteCheckRunner(settings.projects_dir)
+    alerts = SqliteAlertStore(settings.projects_dir)
+    run_checks = RunChecks(profiles, facts, checks, alerts, SystemClock(), locks)
+    list_alerts = ListAlerts(alerts)
     facts_page = FactsPage(
         FactsPageUseCases(
             open_project=OpenProject(projects),
@@ -107,6 +115,17 @@ def build_app() -> FastAPI:
             review_relation=ReviewRelation(facts, SystemClock(), locks),
             get_fragments=GetFragments(store),
             list_documents=ListDocuments(store),
+            run_checks=run_checks,
+            list_alerts=list_alerts,
+        )
+    )
+    alerts_page = AlertsPage(
+        AlertsPageUseCases(
+            open_project=OpenProject(projects),
+            run_checks=run_checks,
+            list_alerts=list_alerts,
+            dismiss_alert=DismissAlert(alerts, SystemClock(), locks),
+            get_fragments=GetFragments(store),
         )
     )
     mcp = create_mcp_server(
@@ -122,14 +141,19 @@ def build_app() -> FastAPI:
             get_profile=GetProfile(profiles),
             propose_facts=ProposeFacts(profiles, facts, SystemClock(), locks),
             list_facts=ListFacts(facts, profiles),
+            run_checks=run_checks,
+            list_alerts=list_alerts,
         )
     )
     tools_page = ToolsPage(mcp)
+
+    def on_startup() -> None:
+        PurgeDeletedProjects(projects).execute()
+        MarkInterruptedImports(projects, store).execute()
+        warn_unimplemented_checks(profiles, checks)
+
     return create_app(
-        Shell(home_page, project_page, document_page, facts_page, tools_page),
+        Shell(home_page, project_page, document_page, facts_page, alerts_page, tools_page),
         mcp,
-        on_startup=lambda: (
-            PurgeDeletedProjects(projects).execute(),
-            MarkInterruptedImports(projects, store).execute(),
-        ),
+        on_startup=on_startup,
     )

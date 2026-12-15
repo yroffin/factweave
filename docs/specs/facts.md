@@ -116,7 +116,8 @@ Each attribute gets an `agreement`, counting its facts that are not rejected
 
 The attributes marked `many` are read from the profile the project is bound to;
 before the first write, or when that profile is no longer loaded, no attribute is.
-The check `conflicting_values` relies on the same grouping.
+The check `conflicting_values` relies on the same grouping, except that it ignores case,
+accents and surrounding spaces in `string` and `text` values (checks.md).
 
 Filters:
 - `entity_type` keeps the entities of that type.
@@ -128,6 +129,7 @@ Filters:
 - `text` keeps the entities whose label or at least one fact value contains it,
   ignoring case and accents.
 - `conflict_only` keeps only attributes in `conflict` (and leaves out relations).
+- `entity_ids` (Facts page only, from an alert) keeps those entities.
 - When `attribute`, `status`, `run_id`, `document_id` or `conflict_only` is given, an
   entity with no matching fact is left out.
 - The grouping and the agreement apply to the facts kept by the filters.
@@ -186,6 +188,7 @@ fragments can be neither deleted nor re-imported (see documents.md).
 
 - Schema version 7 adds `reviewed_at` (`TEXT`) and `review_note` (`TEXT`) on `fact` and
   `relation` and an index on `fact(run_id)`.
+- Schema version 8 adds the table `alert` (checks.md, Storage).
 
 - Ids are given in increasing order and never given again.
 - `fact.fragment_id` and `relation.fragment_id` are foreign keys to `fragment`.

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fakes import FakeConverter, FixedClock, ManualClock
 
+from factweave.application.checks import DismissAlert, ListAlerts, RunChecks
 from factweave.application.docling import ReadDoclingItems, ReadDoclingJson
 from factweave.application.documents import (
     DeleteDocument,
@@ -38,8 +39,11 @@ from factweave.application.review import (
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
 from factweave.infrastructure.mcp_server import McpUseCases, create_mcp_server
+from factweave.infrastructure.sqlite_alerts import SqliteAlertStore
+from factweave.infrastructure.sqlite_checks import SqliteCheckRunner
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.sqlite_facts import SqliteFactStore
+from factweave.infrastructure.web.alerts_page import AlertsPage, AlertsPageUseCases
 from factweave.infrastructure.web.app import Shell
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
@@ -61,6 +65,9 @@ class UiWorld:
     facts: SqliteFactStore
     propose: ProposeFacts
     """Writes facts like facts_propose over MCP."""
+    run_checks: RunChecks
+    """Runs the checks like checks_run over MCP."""
+    alerts: SqliteAlertStore
 
 
 @pytest.fixture
@@ -107,6 +114,9 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
         )
         facts = SqliteFactStore(tmp_path)
         profiles = YamlProfileRepository(PROFILES)
+        alerts = SqliteAlertStore(tmp_path)
+        run_checks = RunChecks(profiles, facts, SqliteCheckRunner(tmp_path), alerts, clock, locks)
+        list_alerts = ListAlerts(alerts)
         facts_page = FactsPage(
             FactsPageUseCases(
                 open_project=OpenProject(projects),
@@ -118,6 +128,17 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 review_relation=ReviewRelation(facts, clock, locks),
                 get_fragments=GetFragments(store),
                 list_documents=ListDocuments(store),
+                run_checks=run_checks,
+                list_alerts=list_alerts,
+            )
+        )
+        alerts_page = AlertsPage(
+            AlertsPageUseCases(
+                open_project=OpenProject(projects),
+                run_checks=run_checks,
+                list_alerts=list_alerts,
+                dismiss_alert=DismissAlert(alerts, clock, locks),
+                get_fragments=GetFragments(store),
             )
         )
         propose = ProposeFacts(profiles, facts, clock, locks)
@@ -134,17 +155,21 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 get_profile=GetProfile(profiles),
                 propose_facts=propose,
                 list_facts=ListFacts(facts, profiles),
+                run_checks=run_checks,
+                list_alerts=list_alerts,
             )
         )
         tools_page = ToolsPage(mcp)
         return UiWorld(
             tmp_path,
-            Shell(home, project_page, document_page, facts_page, tools_page),
+            Shell(home, project_page, document_page, facts_page, alerts_page, tools_page),
             converter,
             store,
             clock,
             facts,
             propose,
+            run_checks,
+            alerts,
         )
 
     return make

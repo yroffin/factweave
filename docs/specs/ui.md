@@ -17,7 +17,8 @@ Every page shares:
 - a header with the application name `factweave`, linking to the home page, and a
   `Tools` link to `/tools`;
 - a content area, routed in the browser (`/`, `/projects/<name>`,
-  `/projects/<name>/documents/<id>`, `/projects/<name>/facts` and `/tools`).
+  `/projects/<name>/documents/<id>`, `/projects/<name>/facts`, `/projects/<name>/alerts`
+  and `/tools`).
 
 ## Home page (`/`)
 
@@ -148,8 +149,20 @@ Every page shares:
 
 ## Facts page (`/projects/<name>/facts`)
 Human validation of the facts proposed over MCP (ADR 0001).
-- A link `← <project>` back to the project page, then `Facts of <project>` as title.
+- A link `← <project>` back to the project page, then `Facts of <project>` as title,
+  an `Alerts` link to `/projects/<name>/alerts` and a `Run checks` button.
 - An unknown project shows `Project <name> not found`.
+- An optional `entities=<id>,<id>` query parameter (from an alert's `Facts involved`)
+  shows only those entities, with `Entities <ids>` and a `Show all` button that drops
+  this filter; the other filters combine with it.
+
+### Run checks
+- `Run checks` runs the checks of the project (checks.md) off the NiceGUI event loop,
+  the button disabled meanwhile, then notifies
+  `Checks run: <n> error(s), <n> warning(s), <n> info` (open alerts after the run) and
+  redraws the entities. A failure (`Profile <name> not found`) is a notification.
+- An entity cited by open alerts shows a badge `<n> alert` / `<n> alerts` next to its
+  run, linking to the Alerts page.
 - A banner `An MCP run wrote new facts since the page was opened.` with a `Refresh`
   button appears when a newer run is written after the page opens (polled every 5 s).
 
@@ -181,7 +194,8 @@ Human validation of the facts proposed over MCP (ADR 0001).
 - Actions run off the NiceGUI event loop.
 
 ### Source panel
-- Clicking a fact's source button selects the fact and opens a side panel showing the
+- Clicking a fact's source button selects the fact and opens a side panel (shared with
+  the Alerts page) showing the
   document name, `Close`, `#<fragment_id>`, `p. <pages>`, headings, the fragment text
   with the raw text highlighted (exact match first, else ignoring case and runs of
   whitespace; `Raw text not found in the fragment` when missing), and `Open in the
@@ -194,6 +208,29 @@ Outside `input`, `select` and `textarea` fields:
 - `r`: reject the selected `proposed` fact without opening the note dialog.
 - Pressing `v` or `r` on a fact already reviewed notifies to undo it first.
 
+## Alerts page (`/projects/<name>/alerts`)
+What the checks found (checks.md); dismissing an alert happens only here (never over
+MCP).
+- A link `← <project>` back to the project page, then `Alerts of <project>` as title,
+  a `Facts` link to the Facts page and a `Run checks` button (same behaviour as on the
+  Facts page; the list goes back to its first alerts).
+- An unknown project shows `Project <name> not found`.
+- Under the title: `<n> error(s) · <n> warning(s) · <n> info · <n> dismissed`, a
+  `Show dismissed` checkbox (off when the page opens), and `Previous`,
+  `<first>–<last> of <total>`, `Next` over 50 alerts at a time.
+- Alerts come grouped by severity, `error (<n>)`, `warning (<n>)`, `info (<n>)`, most
+  severe first (empty groups are not shown), then by id. With none:
+  `No open alert. Run the checks to compare the facts.`
+- Each alert shows its severity badge, its check id, a `dismissed` badge when
+  dismissed, its message, `<n> of <m> facts still proposed` when some are, the
+  dismissal note (`Note: <note>`) if any, one source button `<file_name> #<fragment_id>`
+  per fact opening the source panel of the Facts page (raw text highlighted), and a
+  link `Facts involved` to `/projects/<name>/facts?entities=<entity ids>`.
+- `Dismiss` (open alert) opens a dialog `Dismiss alert <id>?` with `Note (optional)`,
+  `Cancel` and `Dismiss`; `Cancel` or closing changes nothing. `Undo` (dismissed alert)
+  makes it open again and clears the note. A refusal is shown as a notification.
+- Actions run off the NiceGUI event loop.
+
 ## Tools page (`/tools`)
 A Swagger-like explorer over the MCP tools exposed by `core`, running every call
 through an in-memory MCP client session (`factweave-explorer`) with no AI involved
@@ -202,7 +239,9 @@ through an in-memory MCP client session (`factweave-explorer`) with no AI involv
   `writes` badge from its annotations.
 - Right workspace for the selected tool:
   - tool name, `read-only` / `writes` badge, exact tool description, and a write warning
-    when the tool is not read-only (`facts_propose`);
+    when the tool is not read-only: for `facts_propose`, that it writes a real run and
+    proposed facts (review stays on the Facts page); for `checks_run`, that it replaces
+    the project's alerts and never writes facts (dismissing stays on the Alerts page);
   - arguments in `Form` mode (fields generated from `input_schema`, with existing
     project names offered for `project`) or `JSON` mode (raw JSON arguments);
   - `Execute` runs the call without blocking the NiceGUI event loop and displays `OK` or

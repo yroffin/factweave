@@ -14,6 +14,7 @@ from nicegui.testing import User, user_simulation
 from factweave.domain.documents import DocumentFileName, Fragment, FragmentFilter
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.web.tools_page import (
+    CHECKS_WARNING,
     FORM_MODE,
     JSON_MODE,
     WRITE_WARNING,
@@ -236,3 +237,12 @@ def test_default_arguments_and_parse_form_value() -> None:
     assert parse_form_value("integer", None, required=False) == (False, None)
     assert parse_form_value("boolean", True, required=False) == (True, True)
     assert parse_form_value("json", "[1, 2]", required=True) == (True, [1, 2])
+
+
+async def test_checks_run_warns_it_writes_alerts_only(make_ui: MakeUi) -> None:
+    world = make_ui()
+    seed_demo(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_tools(user)
+        await select_tool(user, "checks_run")
+        await user.should_see(CHECKS_WARNING, marker="write-warning")

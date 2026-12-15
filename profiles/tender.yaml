@@ -2,7 +2,7 @@
 # The server generates its validation models from this file. Keys are English;
 # French domain terms appear only as vocabulary values.
 profile: tender
-version: 3
+version: 4
 description: >
   French public procurement files (RC, CCTP, CCAP, AE, BPU, DPGF, DQE).
   Every fact must cite the fragment it comes from.
@@ -20,6 +20,8 @@ method:
   - Every amount gives its tax basis (HT or TTC) as written; never convert one into the other.
   - Create lot entities only when is_split_into_lots is true. A single-lot tender has no lot entity.
   - Keep the document wording in text attributes; translate only into vocabulary codes.
+  - 'Names of organisations and people: value is the canonical name ("Mairie de Vigy" for Ville / commune / Mairie de Vigy); the exact wording goes in raw_text. Different wordings of one name are not a conflict.'
+  - Before writing, read facts_list and complete existing entities instead of creating duplicates.
   - Report every contradiction, missing piece, broken or obsolete reference and copy-paste from another project as an issue, with one evidence fact per fragment involved.
   - Search (fragments_search) before reading a whole document.
   - When a value is stated in several places (the deadline on every cover page, the reference in each document), write one fact per place, each citing its own fragment, with the value as written there.
@@ -43,7 +45,7 @@ vocabularies:
   obligation_level: [must, should, may]
   reference_kind: [standard, law, ccag, internal_reference, other]
   alert_severity: [info, warning, error]
-  mission_code: [ESQ, DIAG, APS, APD, PRO, ACT, VISA, EXE, DET, AOR, OPC, SSI, OTHER]
+  mission_code: [ESQ, DIAG, EP, APS, APD, PRO, ACT, AMT, VISA, EXE, DET, AOR, OPC, SSI, OTHER]
   clause_kind: [insurance, price_revision, penalty_threshold, penalty_remission, dispute_court, termination, advance_payment, guarantee, other]
   stakeholder_role: [buyer, buyer_representative, amo, moe, opc, sps, technical_controller, other]
   penalty_kind: [delay, absence, non_conformity, other]
@@ -237,7 +239,7 @@ relation_types:
   CITES:            {source: [requirement, rule, criterion, penalty, clause, mission_element], target: reference}
   REFERS_TO:        {source: [requirement, rule, criterion, required_document], target: dce_document}
 
-# Deterministic checks run by checks_run (implemented in SQL, increment 8).
+# Deterministic checks run by checks_run (spec: docs/specs/checks.md).
 checks:
   - id: weights_sum_to_100
     severity: error

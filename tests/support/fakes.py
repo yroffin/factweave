@@ -7,6 +7,14 @@ from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from factweave.domain.checks import (
+    Alert,
+    AlertFilter,
+    AlertFinding,
+    AlertKey,
+    AlertPage,
+    SeverityCounts,
+)
 from factweave.domain.documents import (
     Conversion,
     ConversionFailedError,
@@ -568,6 +576,8 @@ class InMemoryFactStore:
         for item in self.stored.get(project, []):
             if fact_filter.entity_type not in (None, item.entity.type):
                 continue
+            if fact_filter.entity_ids is not None and item.entity.id not in fact_filter.entity_ids:
+                continue
             text = (fact_filter.text or "").strip().casefold()
             if text and not (
                 text in item.entity.label.casefold()
@@ -655,3 +665,103 @@ class InMemoryFactStore:
         return [
             Run(index + 1, run) for index, (p, run) in enumerate(self.runs_written) if p == project
         ]
+
+
+class FakeCheckRunner:
+    """Implements the check ids given; each returns the findings set for it."""
+
+    def __init__(self, *implemented: str) -> None:
+        self.findings: dict[str, list[AlertFinding]] = {i: [] for i in implemented}
+        self.ran: list[list[str]] = []
+
+    def implemented(self) -> frozenset[str]:
+        return frozenset(self.findings)
+
+    def run(
+        self, project: ProjectName, profile: Profile, checks: Sequence[CheckSpec]
+    ) -> list[AlertFinding]:
+        self.ran.append([check.id for check in checks])
+        return [finding for check in checks for finding in self.findings[check.id]]
+
+
+class InMemoryAlertStore:
+    """Alerts in memory, without facts (AlertFact needs the fact table)."""
+
+    def __init__(self) -> None:
+        self.stored: dict[ProjectName, list[Alert]] = {}
+        self.keys: dict[int, AlertKey] = {}
+        """Key of each alert (its facts are not stored here)."""
+        self._next_id = 1
+
+    def replace(
+        self,
+        project: ProjectName,
+        check_ids: AbstractSet[str],
+        findings: Sequence[AlertFinding],
+        now: datetime,
+    ) -> None:
+        found = {finding.key: finding for finding in findings}
+        kept = []
+        for alert in self.stored.get(project, []):
+            if alert.check_id not in check_ids:
+                kept.append(alert)
+            elif (match := found.pop(self.keys[alert.id], None)) is not None:
+                kept.append(replace(alert, message=match.message, severity=match.severity))
+        for key, finding in found.items():
+            entity_ids = tuple(sorted(finding.entity_ids))
+            kept.append(
+                Alert(self._next_id, key.check_id, finding.severity, finding.message, (),
+                      entity_ids, now)
+            )  # fmt: skip
+            self.keys[self._next_id] = key
+            self._next_id += 1
+        self.stored[project] = kept
+
+    def _matching(self, project: ProjectName, alert_filter: AlertFilter) -> list[Alert]:
+        return sorted(
+            (
+                a
+                for a in self.stored.get(project, [])
+                if alert_filter.severity in (None, a.severity)
+                and alert_filter.check_id in (None, a.check_id)
+                and (alert_filter.include_dismissed or not a.dismissed)
+            ),
+            key=lambda a: (a.severity.rank, a.id),
+        )
+
+    def alerts(
+        self, project: ProjectName, alert_filter: AlertFilter, offset: int, limit: int
+    ) -> AlertPage:
+        matching = self._matching(project, alert_filter)
+        page = matching[offset : offset + limit]
+        end = offset + len(page)
+        return AlertPage(page, len(matching), end if end < len(matching) else None)
+
+    def alert(self, project: ProjectName, alert_id: int) -> Alert | None:
+        return next((a for a in self.stored.get(project, []) if a.id == alert_id), None)
+
+    def counts(self, project: ProjectName) -> SeverityCounts:
+        alerts = self.stored.get(project, [])
+        open_alerts = [a for a in alerts if not a.dismissed]
+        return SeverityCounts(
+            error=sum(1 for a in open_alerts if a.severity.value == "error"),
+            warning=sum(1 for a in open_alerts if a.severity.value == "warning"),
+            info=sum(1 for a in open_alerts if a.severity.value == "info"),
+            dismissed=len(alerts) - len(open_alerts),
+        )
+
+    def set_dismissed(
+        self, project: ProjectName, alert_id: int, at: datetime | None, note: str | None
+    ) -> None:
+        self.stored[project] = [
+            replace(a, dismissed_at=at, dismiss_note=note) if a.id == alert_id else a
+            for a in self.stored.get(project, [])
+        ]
+
+    def open_alerts_by_entity(self, project: ProjectName) -> dict[int, int]:
+        counts: dict[int, int] = {}
+        for alert in self.stored.get(project, []):
+            if not alert.dismissed:
+                for entity_id in alert.entity_ids:
+                    counts[entity_id] = counts.get(entity_id, 0) + 1
+        return counts

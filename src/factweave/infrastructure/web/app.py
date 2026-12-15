@@ -8,6 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from nicegui import ui
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from factweave.infrastructure.web.alerts_page import AlertsPage
 from factweave.infrastructure.web.document_page import DocumentPage
 from factweave.infrastructure.web.facts_page import FactsPage
 from factweave.infrastructure.web.home_page import HomePage
@@ -25,12 +26,14 @@ class Shell:
         project_page: ProjectPage,
         document_page: DocumentPage,
         facts_page: FactsPage,
+        alerts_page: AlertsPage,
         tools_page: ToolsPage,
     ) -> None:
         self._home_page = home_page
         self._project_page = project_page
         self._document_page = document_page
         self._facts_page = facts_page
+        self._alerts_page = alerts_page
         self._tools_page = tools_page
 
     def render(self) -> None:
@@ -56,6 +59,7 @@ class Shell:
                 "/projects/{name}": self._project_page.render,
                 "/projects/{name}/documents/{document_id}": self._document_page.render,
                 "/projects/{name}/facts": self._facts_page.render,
+                "/projects/{name}/alerts": self._alerts_page.render,
                 "/tools": self._tools_page.render,
             }
         )

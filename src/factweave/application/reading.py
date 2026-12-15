@@ -1,6 +1,7 @@
 """Use cases reading what docling produced: fragments and outline of a document."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 from factweave.domain.documents import (
     DocumentNotFoundError,
@@ -23,10 +24,50 @@ MAX_HITS_PER_SEARCH = 50
 MAX_FRAGMENTS_PER_GET = 20
 
 
+class ArgumentProblem(StrEnum):
+    """What is wrong with an argument, when the UI may show it translated."""
+
+    OUT_OF_RANGE = "out_of_range"
+    NOT_ONE_OF = "not_one_of"
+    EMPTY = "empty"
+
+
 class InvalidArgumentError(ValueError):
-    def __init__(self, argument: str, message: str) -> None:
+    """`argument: message`; built with `out_of_range`, `not_one_of` or `empty`, it also
+    keeps a `reason` and the values of its message."""
+
+    def __init__(  # noqa: PLR0913: the values a translated message needs
+        self,
+        argument: str,
+        message: str,
+        reason: ArgumentProblem | None = None,
+        *,
+        low: int | None = None,
+        high: int | None = None,
+        value: str | int | None = None,
+        allowed: str | None = None,
+    ) -> None:
         super().__init__(f"{argument}: {message}")
         self.argument = argument
+        self.reason = reason
+        self.low = low
+        self.high = high
+        self.value = value
+        self.allowed = allowed
+
+    @classmethod
+    def out_of_range(cls, argument: str, low: int, high: int, value: int) -> "InvalidArgumentError":
+        message = f"must be between {low} and {high}, got {value}"
+        return cls(argument, message, ArgumentProblem.OUT_OF_RANGE, low=low, high=high, value=value)
+
+    @classmethod
+    def not_one_of(cls, argument: str, allowed: str, raw: str) -> "InvalidArgumentError":
+        message = f"must be one of {allowed}, got {raw!r}"
+        return cls(argument, message, ArgumentProblem.NOT_ONE_OF, value=repr(raw), allowed=allowed)
+
+    @classmethod
+    def empty(cls, argument: str) -> "InvalidArgumentError":
+        return cls(argument, "must not be empty", ArgumentProblem.EMPTY)
 
 
 @dataclass(frozen=True)
@@ -58,7 +99,7 @@ class OutlineEntry:
 
 def check_page(offset: int, limit: int, max_limit: int) -> None:
     if not 1 <= limit <= max_limit:
-        raise InvalidArgumentError("limit", f"must be between 1 and {max_limit}, got {limit}")
+        raise InvalidArgumentError.out_of_range("limit", 1, max_limit, limit)
     if offset < 0:
         raise InvalidArgumentError("offset", f"must be 0 or more, got {offset}")
 

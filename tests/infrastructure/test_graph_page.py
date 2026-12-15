@@ -14,6 +14,7 @@ import factweave.application.graph as graph_use_cases
 from factweave.domain.facts import EntityRef, Proposal, ProposedEntity, ProposedFactLine
 from factweave.domain.graph import GraphEdge, GraphNode, select_view
 from factweave.infrastructure.web.graph_page import chart_options
+from factweave.infrastructure.web.i18n import t
 
 pytestmark = pytest.mark.anyio
 
@@ -192,7 +193,7 @@ async def test_query_box_examples_results_and_view(make_ui: MakeUi) -> None:
         await until(lambda: "Vigy" not in drawn(user), user)
         box.set_value("CREATE (:X)")
         user.find(marker="run-query").click()
-        await user.should_see("graph_query is read-only", marker="query-error")
+        await user.should_see(t("errors.GraphReadOnlyError"), marker="query-error")
 
 
 async def test_too_many_nodes_asks_to_filter(

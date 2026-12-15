@@ -29,11 +29,11 @@ from factweave.domain.documents import (
 )
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration
+from factweave.infrastructure.web.i18n import error_text, t, tn
 from factweave.infrastructure.web.theme import back_link, card, page_column, status_pill
 
-ALL_FRAGMENTS = "All fragments"
-RENDERED = "Rendered"
-SOURCE = "Source"
+RENDERED = "rendered"
+SOURCE = "source"
 MARKDOWN_EXTRAS = ["tables", "break-on-newline"]
 _LINE_START_NUMBER = re.compile(r"^(\s*\d+)([.)])(\s)")
 _BULLET = re.compile(r"^\s*[-*+] ")
@@ -111,19 +111,19 @@ class DocumentPage:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
                 with card("w-full p-6"):
-                    ui.label(str(error)).classes("text-negative").mark("not-found")
+                    ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
             if not document_id.isdigit():
                 with card("w-full p-6"):
-                    ui.label(f"Document {document_id} not found").classes("text-negative").mark(
-                        "not-found"
-                    )
+                    ui.label(t("errors.DocumentNotFoundError", document_id=document_id)).classes(
+                        "text-negative"
+                    ).mark("not-found")
                 return
             try:
                 document = self._use_cases.get_document.execute(project, int(document_id))
             except DocumentNotFoundError as error:
                 with card("w-full p-6"):
-                    ui.label(str(error)).classes("text-negative").mark("not-found")
+                    ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
             self._header(project, document)
             if document.status is not DocumentStatus.IMPORTED:
@@ -143,27 +143,27 @@ class DocumentPage:
                 ui.label(str(document.file_name)).classes(
                     "text-2xl font-semibold tracking-tight text-slate-900"
                 ).mark("file-name")
-                facts = f"{document.fragment_count} fragments"
+                facts = tn("counts.fragments", document.fragment_count)
                 if document.page_count:
-                    facts += f" · {document.page_count} pages"
+                    facts += " · " + tn("counts.pages", document.page_count)
                 if document.durations is not None:
-                    facts += (
-                        f" · converted in {format_duration(document.durations.converted_seconds)}"
-                    )
+                    converted = format_duration(document.durations.converted_seconds)
+                    facts += " · " + t("document.converted_in", duration=converted)
                     if document.durations.waited_seconds >= 1:
-                        facts += f", waited {format_duration(document.durations.waited_seconds)}"
+                        waited = format_duration(document.durations.waited_seconds)
+                        facts += ", " + t("document.waited", duration=waited)
                 ui.label(facts).classes("text-sm text-slate-500 tabular-nums").mark(
                     "document-facts"
                 )
             if document.status is DocumentStatus.IMPORTED:
                 with ui.row().classes("items-center gap-2"):
                     ui.button(
-                        "View docling JSON",
+                        t("document.view_json"),
                         icon="data_object",
                         on_click=lambda: self._view_json(project, document),
                     ).props("outline no-caps size=sm").mark("view-json")
                     ui.button(
-                        "Download docling JSON",
+                        t("document.download_json"),
                         icon="download",
                         on_click=lambda: self._download_json(project, document),
                     ).props("outline no-caps size=sm").mark("download-json")
@@ -174,7 +174,7 @@ class DocumentPage:
                 self._use_cases.read_docling_json.execute, project, document.id
             )
         except DoclingJsonMissingError as error:
-            ui.notify(str(error), type="warning")
+            ui.notify(error_text(error), type="warning")
             return
         ui.download.content(text.encode(), f"{document.file_name}.docling.json", "application/json")
 
@@ -182,7 +182,7 @@ class DocumentPage:
         with ui.dialog().props("maximized") as dialog, ui.card().classes("w-full h-full"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label(f"{document.file_name}.docling.json").classes("text-lg")
-                ui.button("Close", on_click=dialog.close).props("flat").mark("close-json")
+                ui.button(t("common.close"), on_click=dialog.close).props("flat").mark("close-json")
             content = ui.column().classes("w-full grow").mark("json-dialog")
         dialog.on("hide", dialog.delete)
         dialog.open()
@@ -195,7 +195,7 @@ class DocumentPage:
             )
         except (DoclingJsonMissingError, DoclingJsonTooLargeError) as error:
             with content:
-                ui.label(str(error)).mark("json-dialog-message")
+                ui.label(error_text(error)).mark("json-dialog-message")
             return
         with content:
             _json_viewer(text).classes("w-full h-full").mark("document-json")
@@ -209,7 +209,7 @@ class DocumentPage:
         )
         with ui.row().classes("w-full no-wrap items-start gap-5"):
             with card("w-1/3 sticky top-4 p-3 max-h-[85vh] overflow-y-auto gap-2"):
-                ui.label("Outline").classes(
+                ui.label(t("document.outline")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-400 px-2"
                 )
                 outline_column = ui.column().classes("w-full gap-0.5").mark("outline")
@@ -220,20 +220,28 @@ class DocumentPage:
                 ):
                     with ui.row().classes("items-center gap-3"):
                         page_input = (
-                            ui.number("Page", min=1, max=document.page_count, format="%d")
+                            ui.number(
+                                t("document.page"), min=1, max=document.page_count, format="%d"
+                            )
                             .props("clearable dense outlined")
                             .classes("w-28")
                             .mark("page-filter")
                         )
                         page_input.set_visibility(document.page_count > 0)
                         text_mode = (
-                            ui.toggle([RENDERED, SOURCE], value=RENDERED)
+                            ui.toggle(
+                                {
+                                    RENDERED: t("document.mode_rendered"),
+                                    SOURCE: t("document.mode_source"),
+                                },
+                                value=RENDERED,
+                            )
                             .props("dense unelevated no-caps")
                             .mark("text-mode")
                         )
                     with ui.row().classes("items-center gap-1"):
                         previous_button = (
-                            ui.button("Previous", icon="chevron_left")
+                            ui.button(t("common.previous"), icon="chevron_left")
                             .props("flat dense no-caps")
                             .mark("previous")
                         )
@@ -243,7 +251,7 @@ class DocumentPage:
                             .mark("counter")
                         )
                         next_button = (
-                            ui.button("Next", icon="chevron_right")
+                            ui.button(t("common.next"), icon="chevron_right")
                             .props("flat dense no-caps")
                             .mark("next")
                         )
@@ -259,7 +267,12 @@ class DocumentPage:
             )
             view.next_offset = page.next_offset
             first = view.offset + 1 if page.fragments else 0
-            counter.text = f"{first}\u2013{view.offset + len(page.fragments)} of {page.total}"
+            counter.text = t(
+                "common.range",
+                first=first,
+                last=view.offset + len(page.fragments),
+                total=page.total,
+            )
             previous_button.set_enabled(view.offset > 0)
             next_button.set_enabled(page.next_offset is not None)
             fragment_column.clear()
@@ -318,11 +331,16 @@ class DocumentPage:
             )
 
         with outline_column:
-            all_entry = entry_button(ALL_FRAGMENTS, 0).classes(SELECTED).mark("outline-all")
+            all_entry = (
+                entry_button(t("document.mode_all"), 0).classes(SELECTED).mark("outline-all")
+            )
             all_entry.on_click(lambda: select(None, all_entry))
             for entry in self._use_cases.outline_document.execute(project, document.id):
                 heading = entry.headings[-1]
-                button = entry_button(f"{heading} ({entry.fragment_count})", len(entry.headings))
+                button = entry_button(
+                    t("document.outline_entry", heading=heading, count=entry.fragment_count),
+                    len(entry.headings),
+                )
                 button.mark("outline-entry").on_click(partial(select, heading, button))
         if start is None:
             from_start()
@@ -355,7 +373,9 @@ class DocumentPage:
                     ).mark("fragment-headings")
                 if fragment.pages:
                     pages = ", ".join(str(page) for page in fragment.pages)
-                    ui.label(f"p. {pages}").classes("tabular-nums").mark("fragment-pages")
+                    ui.label(t("common.pages", pages=pages)).classes("tabular-nums").mark(
+                        "fragment-pages"
+                    )
                 if fragment.truncated:
                     ui.badge("truncated", color="warning").mark("truncated")
             if rendered:
@@ -369,7 +389,7 @@ class DocumentPage:
                     "rounded-lg border border-slate-200"
                 ).mark("fragment-text")
             panel = (
-                ui.expansion("Docling items")
+                ui.expansion(t("document.docling_items"))
                 .props("dense")
                 .classes("w-full bg-slate-50 rounded-lg border border-slate-200 text-slate-600")
                 .mark("docling-items")
@@ -390,11 +410,11 @@ class DocumentPage:
                     )
                 except DoclingJsonMissingError as error:
                     with panel:
-                        ui.label(str(error)).mark("docling-items-message")
+                        ui.label(error_text(error)).mark("docling-items-message")
                     return
                 with panel:
                     for item in items:
-                        summary = f"{item.ref} · {item.label or 'not found in docling JSON'}"
+                        summary = f"{item.ref} · {item.label or t('document.item_not_found')}"
                         if item.pages:
                             summary += " · p. " + ", ".join(str(p) for p in item.pages)
                         ui.label(summary).classes("font-mono text-sm").mark("docling-item")

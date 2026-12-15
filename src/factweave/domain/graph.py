@@ -379,6 +379,10 @@ def select_view(
 class GraphQueryError(Exception):
     """The query failed: the message is the graph engine's (syntax, unknown function...)."""
 
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
 
 class GraphReadOnlyError(GraphQueryError):
     def __init__(self) -> None:
@@ -390,6 +394,7 @@ class GraphRebuildError(Exception):
 
     def __init__(self, reason: str) -> None:
         super().__init__(f"Graph rebuild failed: {reason}")
+        self.reason = reason
 
 
 class GraphStore(Protocol):

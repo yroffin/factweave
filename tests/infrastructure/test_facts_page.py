@@ -23,6 +23,7 @@ from factweave.domain.facts import (
 )
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.web.facts_page import format_value, highlighted
+from factweave.infrastructure.web.i18n import t
 
 pytestmark = pytest.mark.anyio
 
@@ -217,7 +218,7 @@ async def test_a_project_without_facts(make_ui: MakeUi) -> None:
     (world.root / "demo" / "files").mkdir(parents=True)
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
-        await user.should_see(facts_page.NO_FACT_MESSAGE, marker="no-entity")
+        await user.should_see(t("facts.empty"), marker="no-entity")
 
 
 async def test_entities_by_type_with_counts_issues_first_by_severity(make_ui: MakeUi) -> None:
@@ -448,7 +449,7 @@ async def test_a_new_run_shows_the_banner(make_ui: MakeUi, monkeypatch: pytest.M
     vigy = seed(world)
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
-        await user.should_not_see(facts_page.NEW_FACTS_MESSAGE)
+        await user.should_not_see(t("facts.new_facts"))
         world.propose.execute(
             DEMO,
             "tender",
@@ -464,11 +465,11 @@ async def test_a_new_run_shows_the_banner(make_ui: MakeUi, monkeypatch: pytest.M
                 ),
             ),
         )
-        await user.should_see(facts_page.NEW_FACTS_MESSAGE, retries=50)
+        await user.should_see(t("facts.new_facts"), retries=50)
         assert "Lot 2" not in texts(user, "entity-label")
         user.find(marker="refresh").click()
         await user.should_see("Lot 2", marker="entity-label")
-        await user.should_not_see(facts_page.NEW_FACTS_MESSAGE)
+        await user.should_not_see(t("facts.new_facts"))
 
 
 def test_highlighted() -> None:

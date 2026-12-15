@@ -23,7 +23,9 @@ from factweave.domain.profiles import (
 )
 from factweave.domain.review import (
     ReviewDecision,
+    ReviewedItem,
     ReviewNotAllowedError,
+    ReviewRefusal,
     entity_change,
     entity_status,
     review_order,
@@ -48,7 +50,7 @@ P, V, R = FactStatus.PROPOSED, FactStatus.VALIDATED, FactStatus.REJECTED
 def test_allowed_transitions(
     current: FactStatus, decision: ReviewDecision, after: FactStatus
 ) -> None:
-    assert reviewed_status("Fact 1", current, decision) is after
+    assert reviewed_status(ReviewedItem.FACT, 1, current, decision) is after
 
 
 @pytest.mark.parametrize(
@@ -62,7 +64,19 @@ def test_allowed_transitions(
 )
 def test_refused_transitions(current: FactStatus, decision: ReviewDecision, message: str) -> None:
     with pytest.raises(ReviewNotAllowedError, match=message):
-        reviewed_status("Fact 1", current, decision)
+        reviewed_status(ReviewedItem.FACT, 1, current, decision)
+
+
+def test_refusals_keep_what_the_ui_translates() -> None:
+    with pytest.raises(ReviewNotAllowedError) as caught:
+        reviewed_status(ReviewedItem.RELATION, 4, V, ReviewDecision.REJECT)
+    assert str(caught.value) == "Relation 4 is validated: undo it first"
+    assert caught.value.reason is ReviewRefusal.RELATION_UNDO_FIRST
+    assert (caught.value.item_id, caught.value.status) == (4, V)
+    with pytest.raises(ReviewNotAllowedError) as caught:
+        reviewed_status(ReviewedItem.RELATION, 4, P, ReviewDecision.UNDO)
+    assert str(caught.value) == "Relation 4 is proposed: nothing to undo"
+    assert caught.value.reason is ReviewRefusal.RELATION_NOTHING_TO_UNDO
 
 
 @pytest.mark.parametrize(

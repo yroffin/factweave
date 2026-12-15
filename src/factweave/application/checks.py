@@ -12,6 +12,7 @@ from factweave.domain.checks import (
     AlertFilter,
     AlertNotFoundError,
     AlertNotOpenError,
+    AlertNotOpenReason,
     AlertPage,
     AlertStore,
     CheckRunner,
@@ -36,7 +37,7 @@ def parse_severity(raw: str | None) -> Severity | None:
         return Severity(raw)
     except ValueError as error:
         allowed = ", ".join(severity.value for severity in Severity)
-        raise InvalidArgumentError("severity", f"must be one of {allowed}, got {raw!r}") from error
+        raise InvalidArgumentError.not_one_of("severity", allowed, raw) from error
 
 
 def unimplemented_checks(profiles: ProfileRepository, runner: CheckRunner) -> list[str]:
@@ -147,7 +148,7 @@ class DismissAlert:
             if alert is None:
                 raise AlertNotFoundError(alert_id)
             if alert.dismissed:
-                raise AlertNotOpenError(f"Alert {alert_id} is already dismissed")
+                raise AlertNotOpenError(AlertNotOpenReason.ALREADY_DISMISSED, alert_id)
             self._alerts.set_dismissed(project, alert_id, self._clock.now(), _note(note))
 
     def undo(self, project: ProjectName, alert_id: int) -> None:
@@ -156,5 +157,5 @@ class DismissAlert:
             if alert is None:
                 raise AlertNotFoundError(alert_id)
             if not alert.dismissed:
-                raise AlertNotOpenError(f"Alert {alert_id} is not dismissed: nothing to undo")
+                raise AlertNotOpenError(AlertNotOpenReason.NOT_DISMISSED, alert_id)
             self._alerts.set_dismissed(project, alert_id, None, None)

@@ -177,7 +177,7 @@ async def test_no_page_filter_without_pages(make_ui: MakeUi) -> None:
     document_id = seed(world, content=[Fragment(0, "html", (), (), ())])
     async with user_simulation(root=world.shell.render) as user:
         await open_document(user, document_id)
-        await user.should_see("1 fragments", marker="document-facts")
+        await user.should_see("1 fragment", marker="document-facts")
         await user.should_not_see(marker="page-filter")  # hidden without pages
 
 
@@ -314,7 +314,7 @@ async def test_fragments_are_rendered_as_markdown_by_default(make_ui: MakeUi) ->
         await open_document(user, document_id)
         mode = next(iter(user.find(marker="text-mode").elements))
         assert isinstance(mode, ui.toggle)
-        assert mode.value == "Rendered"
+        assert mode.value == "rendered"
         [element] = [
             e for e in user.find(marker="fragment-markdown").elements if isinstance(e, ui.markdown)
         ]
@@ -359,11 +359,11 @@ async def test_source_shows_the_stored_text_and_keeps_the_position(make_ui: Make
         user.find(marker="next").click()
         await user.should_see(shown(21, 40, 45), marker="counter")
         mode = next(iter(user.find(marker="text-mode").elements))
-        mode.value = "Source"  # type: ignore[attr-defined]
+        mode.value = "source"  # type: ignore[attr-defined]
         await user.should_see("text 20", marker="fragment-text")
         await user.should_see(shown(21, 40, 45), marker="counter")
         await user.should_not_see(marker="fragment-markdown")
-        mode.value = "Rendered"  # type: ignore[attr-defined]
+        mode.value = "rendered"  # type: ignore[attr-defined]
         await user.should_see(marker="fragment-markdown")
         await user.should_not_see(marker="fragment-text")
         assert rendered_texts(user)[0] == "text 20"

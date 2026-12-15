@@ -10,15 +10,54 @@ projects, their documents, and reviews extracted facts.
   are created.
 - `core` runs with uvicorn (`factweave.main:build_app`, factory mode) and listens on
   port 9000 (http://localhost:9000 with docker compose).
-- All UI text is in English.
+- The UI is shown in French (default) or English, see Language. The texts this spec
+  quotes are the English ones.
 
 ## Layout
 Every page shares:
-- a header with the application name `factweave`, linking to the home page, and a
-  `Tools` link to `/tools`;
+- a header with the application name `factweave`, linking to the home page, a
+  `Tools` link to `/tools` and the language combo box (see Language);
 - a content area, routed in the browser (`/`, `/projects/<name>`,
   `/projects/<name>/documents/<id>`, `/projects/<name>/facts`, `/projects/<name>/alerts`,
   `/projects/<name>/graph` and `/tools`).
+
+## Language
+Rules from ADR 0011.
+
+- The header holds a combo box with `Français` and `English`, each name written in
+  its own language. French is selected when a page opens.
+- The choice holds for the browser tab only and is not remembered: a reload or a new
+  tab shows French. Two tabs choose separately.
+- Choosing a language redraws the header and the current page in place, at the same
+  URL, without a full reload. The page state (filters, pagination, open panel, query
+  box) may reset.
+- Texts come from two catalogues, `src/factweave/infrastructure/web/i18n/en.json`
+  (the reference) and `fr.json`, with the same keys and placeholders.
+  - A key missing from `fr.json` shows the English text.
+  - Counts take the singular or plural form of their language: French uses the
+    singular for 0 and 1 (`0 alerte`), English for 1 only (`0 alerts`).
+  - At startup, core stops with a message naming the file and the key when a
+    catalogue is malformed, or when `fr.json` holds a key or placeholders `en.json`
+    lacks.
+- Translated:
+  - every fixed text: titles, buttons, labels, placeholders, menus, tabs, dialogs,
+    notifications, empty states, counts, pagination ranges, durations and import
+    stages;
+  - the displayed fact, document and agreement statuses and alert severities. Their
+    values and the test markers (`status-imported`, `severity-error`) do not change;
+  - the titles of the Graph examples. Their queries do not change;
+  - the errors the pages show, from the error's class, reason and parameters (never
+    by parsing its English message). An error the catalogues do not know shows its
+    English message, and messages coming from Grafeo are shown after a translated
+    prefix.
+- Kept as stored, in both languages:
+  - entity types, attributes, relation types, check ids and the graph labels
+    (`Entity`, `Document`, `Fragment`, `Alert`);
+  - document texts, extracted values, `raw_text`, alert messages, review notes and
+    import errors;
+  - on the Tools page, the tool names, descriptions, schemas and JSON responses;
+  - dates, in ISO format (`2026-12-15 10:04`).
+- MCP, logs and stored data do not depend on the chosen language.
 
 ## Home page (`/`)
 
@@ -59,7 +98,7 @@ Every page shares:
 
 ### Document list
 - One row per document, in import order: file name, status (`importing`,
-  `imported`, `failed`), `<n> fragments` when imported, followed by
+  `imported`, `failed`), `<n> fragment(s)` when imported, followed by
   ` · <conversion duration>` when the document has durations (see documents.md,
   Durations), the error message when failed. The file name of an `imported` document
   links to its document page.
@@ -101,7 +140,7 @@ Every page shares:
   then steps back by 20 fragments.
 - An unknown project shows `Project <name> not found`; an unknown or invalid
   document id shows `Document <id> not found`.
-- Header: the file name as title, then `<n> fragments`, followed by `· <n> pages`
+- Header: the file name as title, then `<n> fragment(s)`, followed by `· <n> page(s)`
   when the document has pages, then `· converted in <duration>` when it has durations,
   with `, waited <duration>` when the wait is 1 s or more.
 - A document not `imported` shows its status and its error message, and nothing else.
@@ -282,8 +321,10 @@ its caption, kind and `Close`;
 - When the result holds nodes, `Show in the view` draws exactly those nodes (and the
   ends of its edges) with the edges between them; `Back to the filters` returns to the
   filtered view.
-- An error shows its message under the text area (`graph_query is read-only` for a
-  write, Grafeo's message otherwise).
+- An error shows its message under the text area: `The graph is read-only: writes are
+  refused` for a write, `Query refused by the graph engine: ` followed by Grafeo's
+  message otherwise. Over MCP the same errors keep their English message
+  (`graph_query is read-only`, see mcp.md).
 
 ## Tools page (`/tools`)
 A Swagger-like explorer over the MCP tools exposed by `core`, running every call

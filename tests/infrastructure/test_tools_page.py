@@ -13,8 +13,8 @@ from nicegui.testing import User, user_simulation
 
 from factweave.domain.documents import DocumentFileName, Fragment, FragmentFilter
 from factweave.domain.projects import ProjectName
+from factweave.infrastructure.web.i18n import t
 from factweave.infrastructure.web.tools_page import (
-    CHECKS_WARNING,
     FORM_MODE,
     JSON_MODE,
     WRITE_WARNING,
@@ -134,7 +134,7 @@ async def test_facts_propose_writes_with_explorer_client_and_shows_errors(
     async with user_simulation(root=world.shell.render) as user:
         await open_tools(user)
         await select_tool(user, "facts_propose")
-        await user.should_see(WRITE_WARNING, marker="write-warning")
+        await user.should_see(t(WRITE_WARNING), marker="write-warning")
 
         [toggle] = user.find(marker="args-mode").elements
         assert isinstance(toggle, ui.toggle)
@@ -245,4 +245,4 @@ async def test_checks_run_warns_it_writes_alerts_only(make_ui: MakeUi) -> None:
     async with user_simulation(root=world.shell.render) as user:
         await open_tools(user)
         await select_tool(user, "checks_run")
-        await user.should_see(CHECKS_WARNING, marker="write-warning")
+        await user.should_see(t("tools.checks_warning"), marker="write-warning")

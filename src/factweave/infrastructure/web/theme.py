@@ -2,6 +2,8 @@
 
 from nicegui import ui
 
+from factweave.infrastructure.web.i18n import t
+
 _GLOBAL_CSS = """
 .fw-source mark {
     background-color: #fef08a;
@@ -72,10 +74,11 @@ def back_link(label: str, target: str) -> ui.link:
 
 
 def status_pill(text: str, marker: str) -> ui.label:
-    """Semantic status pill rendered as a `ui.label`."""
+    """Semantic status pill rendered as a `ui.label`: `text` is the status value, shown
+    translated."""
     tone = _STATUS_PILL_TONES.get(text, "bg-slate-100 text-slate-700 border-slate-200")
     return (
-        ui.label(text)
+        ui.label(t(f"status.{text}"))
         .classes(f"px-2.5 py-0.5 rounded-full text-xs font-medium border {tone}")
         .mark(marker)
     )

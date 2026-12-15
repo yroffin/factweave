@@ -5,7 +5,7 @@ from conftest import UiWorld
 from nicegui import ui
 from nicegui.testing import User, user_simulation
 
-from factweave.infrastructure.web.home_page import INVALID_NAME_MESSAGE, NO_PROJECT_MESSAGE
+from factweave.infrastructure.web.i18n import t
 
 pytestmark = pytest.mark.anyio
 
@@ -22,7 +22,7 @@ async def test_empty_state(make_ui: MakeUi) -> None:
     async with user_simulation(root=make_ui().shell.render) as user:
         await user.open("/")
         await user.should_see("factweave")
-        await user.should_see(NO_PROJECT_MESSAGE)
+        await user.should_see(t("home.empty"))
 
 
 async def test_lists_existing_projects_sorted(make_ui: MakeUi) -> None:
@@ -44,7 +44,7 @@ async def test_create_project(make_ui: MakeUi) -> None:
         user.find(marker="create").click()
         await user.should_see("Project demo created")
         await user.should_see("demo", marker="project")
-        await user.should_not_see(NO_PROJECT_MESSAGE)
+        await user.should_not_see(t("home.empty"))
         assert name_input(user).value == ""
     assert (world.root / "demo" / "files").is_dir()
 
@@ -57,7 +57,7 @@ async def test_invalid_name_is_refused(make_ui: MakeUi, raw_name: str) -> None:
         if raw_name:
             user.find(marker="project-name").type(raw_name)
         user.find(marker="create").click()
-        assert name_input(user).error == INVALID_NAME_MESSAGE
+        assert name_input(user).error == t("home.invalid_name")
     assert list(world.root.iterdir()) == []
 
 

@@ -50,18 +50,76 @@ class EntityNotFoundError(Exception):
         self.entity_id = entity_id
 
 
+class ReviewedItem(StrEnum):
+    FACT = "fact"
+    RELATION = "relation"
+
+
+class ReviewRefusal(StrEnum):
+    """Why a status change is refused; the UI translates the error from it."""
+
+    FACT_NOTHING_TO_UNDO = "fact_nothing_to_undo"
+    FACT_UNDO_FIRST = "fact_undo_first"
+    RELATION_NOTHING_TO_UNDO = "relation_nothing_to_undo"
+    RELATION_UNDO_FIRST = "relation_undo_first"
+    FACT_REJECTED = "fact_rejected"
+    NOT_IN_CONFLICT = "not_in_conflict"
+    ENTITY_REJECTED = "entity_rejected"
+
+
+_REFUSAL_MESSAGES = {
+    ReviewRefusal.FACT_NOTHING_TO_UNDO: "Fact {item_id} is proposed: nothing to undo",
+    ReviewRefusal.FACT_UNDO_FIRST: "Fact {item_id} is {status}: undo it first",
+    ReviewRefusal.RELATION_NOTHING_TO_UNDO: "Relation {item_id} is proposed: nothing to undo",
+    ReviewRefusal.RELATION_UNDO_FIRST: "Relation {item_id} is {status}: undo it first",
+    ReviewRefusal.FACT_REJECTED: "Fact {item_id} is rejected: undo it first",
+    ReviewRefusal.NOT_IN_CONFLICT: "Attribute {attribute} of entity {item_id} is not in conflict",
+    ReviewRefusal.ENTITY_REJECTED: "Entity {item_id} is rejected: undo one of its facts first",
+}
+
+
 class ReviewNotAllowedError(Exception):
-    """A status change the rules do not allow."""
+    """A status change the rules do not allow: `reason` says which, `item_id` names
+    the fact, relation or entity, `status` and `attribute` complete some reasons."""
+
+    def __init__(
+        self,
+        reason: ReviewRefusal,
+        item_id: int,
+        *,
+        status: FactStatus | None = None,
+        attribute: str | None = None,
+    ) -> None:
+        super().__init__(
+            _REFUSAL_MESSAGES[reason].format(
+                item_id=item_id,
+                status=status.value if status is not None else "",
+                attribute=attribute,
+            )
+        )
+        self.reason = reason
+        self.item_id = item_id
+        self.status = status
+        self.attribute = attribute
 
 
-def reviewed_status(item: str, current: FactStatus, decision: ReviewDecision) -> FactStatus:
+def reviewed_status(
+    item: ReviewedItem, item_id: int, current: FactStatus, decision: ReviewDecision
+) -> FactStatus:
     """The status after a decision: proposed -> validated | rejected, validated | rejected
-    -> proposed (undo). `item` names what is reviewed in the error (`Fact 3`)."""
+    -> proposed (undo). `item` and `item_id` name what is reviewed in the error."""
+    fact = item is ReviewedItem.FACT
     if decision is ReviewDecision.UNDO:
         if current is FactStatus.PROPOSED:
-            raise ReviewNotAllowedError(f"{item} is proposed: nothing to undo")
+            reason = (
+                ReviewRefusal.FACT_NOTHING_TO_UNDO
+                if fact
+                else ReviewRefusal.RELATION_NOTHING_TO_UNDO
+            )
+            raise ReviewNotAllowedError(reason, item_id)
     elif current is not FactStatus.PROPOSED:
-        raise ReviewNotAllowedError(f"{item} is {current.value}: undo it first")
+        reason = ReviewRefusal.FACT_UNDO_FIRST if fact else ReviewRefusal.RELATION_UNDO_FIRST
+        raise ReviewNotAllowedError(reason, item_id, status=current)
     return _TARGETS[decision]
 
 

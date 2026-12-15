@@ -15,20 +15,15 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import Implementation, Tool
 from nicegui import ui
 
+from factweave.infrastructure.web.i18n import t
 from factweave.infrastructure.web.theme import back_link, card, page_column
 
-FORM_MODE = "Form"
-JSON_MODE = "JSON"
+FORM_MODE = "form"
+JSON_MODE = "json"
 EXPLORER_CLIENT = Implementation(name="factweave-explorer", version="1.0")
-WRITE_WARNING = (
-    "This tool writes a real run and proposed facts into the target project. "
-    "Human review stays on the Facts page."
-)
-CHECKS_WARNING = (
-    "This tool replaces the alerts of the target project; it never writes facts. "
-    "Dismissing alerts stays on the Alerts page."
-)
-_WARNINGS = {"checks_run": CHECKS_WARNING}
+WRITE_WARNING = "tools.propose_warning"
+"""Catalogue key of the warning shown above a tool that writes."""
+_WARNINGS = {"checks_run": "tools.checks_warning"}
 _SELECTED = "bg-indigo-50 text-indigo-700 font-medium"
 _READ_ONLY_TREE = {"readOnly": True, "mode": "tree", "mainMenuBar": False}
 
@@ -119,26 +114,24 @@ class ToolsPage:
 
     async def render(self) -> None:
         with page_column("max-w-screen-2xl"):
-            back_link("← Projects", "/")
+            back_link(t("common.back_to_projects"), "/")
             with ui.column().classes("gap-1"):
-                ui.label("MCP Tools").classes(
+                ui.label(t("tools.title")).classes(
                     "text-2xl font-semibold tracking-tight text-slate-900"
                 )
-                ui.label(
-                    "Inspect the tools exposed on /mcp and run them through a real MCP session."
-                ).classes("text-sm text-slate-500")
+                ui.label(t("tools.subtitle")).classes("text-sm text-slate-500")
             body = ui.row().classes("w-full no-wrap items-start gap-5")
 
         tools, project_names = await self._load_catalog()
         if not tools:
             with body, card("w-full p-8 items-center text-center"):
-                ui.label("No MCP tool registered.").classes("text-sm text-slate-500")
+                ui.label(t("tools.empty")).classes("text-sm text-slate-500")
             return
 
         selected: list[Tool] = [tools[0]]
         with body:
             with card("w-64 shrink-0 sticky top-4 p-3 gap-2"):
-                ui.label("Tools").classes(
+                ui.label(t("tools.tools")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-400 px-2"
                 )
                 catalog = ui.column().classes("w-full gap-0.5").mark("tool-list")
@@ -164,7 +157,7 @@ class ToolsPage:
                     with row:
                         ui.label(tool.name).classes("text-sm font-mono truncate")
                         ui.badge(
-                            "read-only" if read_only else "writes",
+                            t("tools.read_only") if read_only else t("tools.writes"),
                             color="positive" if read_only else "warning",
                         ).props("outline").mark(f"tool-kind-{tool.name}")
 
@@ -199,7 +192,7 @@ class ToolsPage:
                     "tool-name"
                 )
                 ui.badge(
-                    "read-only" if read_only else "writes",
+                    t("tools.read_only") if read_only else t("tools.writes"),
                     color="positive" if read_only else "warning",
                 ).props("outline").mark("tool-kind")
             if tool.description:
@@ -212,7 +205,7 @@ class ToolsPage:
                     "text-amber-900 px-3 py-2 rounded-lg"
                 ):
                     ui.icon("warning_amber", size="sm").classes("text-amber-600")
-                    ui.label(_WARNINGS.get(tool.name, WRITE_WARNING)).classes(
+                    ui.label(t(_WARNINGS.get(tool.name, WRITE_WARNING))).classes(
                         "text-xs font-medium"
                     ).mark("write-warning")
 
@@ -224,9 +217,12 @@ class ToolsPage:
 
         with card("w-full p-5 gap-4"):
             with ui.row().classes("w-full items-center justify-between gap-3"):
-                ui.label("Arguments").classes("text-sm font-semibold text-slate-700")
+                ui.label(t("tools.arguments")).classes("text-sm font-semibold text-slate-700")
                 mode_toggle = (
-                    ui.toggle([FORM_MODE, JSON_MODE], value=FORM_MODE)
+                    ui.toggle(
+                        {FORM_MODE: t("tools.mode_form"), JSON_MODE: t("tools.mode_json")},
+                        value=FORM_MODE,
+                    )
                     .props("dense unelevated no-caps")
                     .mark("args-mode")
                 )
@@ -234,7 +230,7 @@ class ToolsPage:
             form_box = ui.column().classes("w-full gap-3")
             with form_box:
                 if not properties:
-                    ui.label("No argument required.").classes("text-sm text-slate-500")
+                    ui.label(t("tools.no_argument")).classes("text-sm text-slate-500")
                 for name, prop in properties.items():
                     fields.append(
                         self._argument_field(
@@ -244,7 +240,7 @@ class ToolsPage:
 
             json_area = (
                 ui.textarea(
-                    "Arguments (JSON)",
+                    t("tools.arguments_json"),
                     value=json.dumps(default_arguments(schema), ensure_ascii=False, indent=2),
                 )
                 .props("outlined")
@@ -294,7 +290,7 @@ class ToolsPage:
 
             with ui.row().classes("w-full justify-end"):
                 execute_button = (
-                    ui.button("Execute", icon="play_arrow")
+                    ui.button(t("tools.execute"), icon="play_arrow")
                     .props("unelevated no-caps")
                     .mark("execute")
                 )
@@ -307,12 +303,14 @@ class ToolsPage:
                 if mode_toggle.value == JSON_MODE:
                     raw = json.loads(json_area.value or "{}")
                     if not isinstance(raw, dict):
-                        raise ValueError("JSON arguments must be an object ({...})")
+                        raise ValueError(t("tools.json_not_object"))
                     arguments = raw
                 else:
                     arguments = collect_form()
             except ValueError as error:
-                self._show_error(response_card, f"Invalid arguments: {error}", duration_ms=None)
+                self._show_error(
+                    response_card, t("tools.invalid_arguments", error=error), duration_ms=None
+                )
                 return
 
             execute_button.disable()
@@ -328,7 +326,7 @@ class ToolsPage:
                 message = "\n".join(
                     text for block in result.content if (text := getattr(block, "text", ""))
                 )
-                self._show_error(response_card, message or "Tool call failed", elapsed_ms)
+                self._show_error(response_card, message or t("tools.call_failed"), elapsed_ms)
                 return
 
             self._show_success(
@@ -342,13 +340,15 @@ class ToolsPage:
 
         with (
             card("w-full p-0 overflow-hidden"),
-            ui.expansion("Schemas")
+            ui.expansion(t("tools.schemas"))
             .props("dense")
             .classes("w-full text-slate-700")
             .mark("tool-schemas"),
             ui.column().classes("w-full p-4 gap-3"),
         ):
-            ui.label("Input schema").classes("text-xs font-semibold uppercase text-slate-500")
+            ui.label(t("tools.input_schema")).classes(
+                "text-xs font-semibold uppercase text-slate-500"
+            )
             ui.json_editor(
                 {
                     "content": {"text": json.dumps(schema, ensure_ascii=False, indent=2)},
@@ -356,7 +356,9 @@ class ToolsPage:
                 }
             ).classes("w-full")
             if tool.output_schema is not None:
-                ui.label("Output schema").classes("text-xs font-semibold uppercase text-slate-500")
+                ui.label(t("tools.output_schema")).classes(
+                    "text-xs font-semibold uppercase text-slate-500"
+                )
                 ui.json_editor(
                     {
                         "content": {
@@ -392,7 +394,7 @@ class ToolsPage:
         elif kind == "json":
             initial = "" if default is None else json.dumps(default, ensure_ascii=False, indent=2)
             element = (
-                ui.textarea(label, value=initial, placeholder="JSON (e.g. [1, 2])")
+                ui.textarea(label, value=initial, placeholder=t("tools.json_placeholder"))
                 .props("outlined rows=3")
                 .classes("w-full font-mono text-sm")
                 .mark(marker)
@@ -416,10 +418,10 @@ class ToolsPage:
         with panel:
             with ui.row().classes("w-full items-center justify-between"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.label("Response").classes("text-sm font-semibold text-slate-700")
-                    ui.badge("Error", color="negative").mark("response-status")
+                    ui.label(t("tools.response")).classes("text-sm font-semibold text-slate-700")
+                    ui.badge(t("tools.error"), color="negative").mark("response-status")
                 if duration_ms is not None:
-                    ui.label(f"{duration_ms} ms").classes(
+                    ui.label(t("tools.duration", milliseconds=duration_ms)).classes(
                         "text-xs text-slate-500 tabular-nums"
                     ).mark("response-duration")
             ui.label(message).classes(
@@ -439,11 +441,11 @@ class ToolsPage:
         with panel:
             with ui.row().classes("w-full items-center justify-between"):
                 with ui.row().classes("items-center gap-2"):
-                    ui.label("Response").classes("text-sm font-semibold text-slate-700")
-                    ui.badge("OK", color="positive").mark("response-status")
-                ui.label(f"{duration_ms} ms").classes("text-xs text-slate-500 tabular-nums").mark(
-                    "response-duration"
-                )
+                    ui.label(t("tools.response")).classes("text-sm font-semibold text-slate-700")
+                    ui.badge(t("tools.ok"), color="positive").mark("response-status")
+                ui.label(t("tools.duration", milliseconds=duration_ms)).classes(
+                    "text-xs text-slate-500 tabular-nums"
+                ).mark("response-duration")
             if structured is not None:
                 ui.json_editor(
                     {

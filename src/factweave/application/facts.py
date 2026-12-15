@@ -118,7 +118,7 @@ def parse_status(raw: str | None) -> FactStatus | None:
         return FactStatus(raw)
     except ValueError as error:
         allowed = ", ".join(status.value for status in FactStatus)
-        raise InvalidArgumentError("status", f"must be one of {allowed}, got {raw!r}") from error
+        raise InvalidArgumentError.not_one_of("status", allowed, raw) from error
 
 
 def bound_profile(

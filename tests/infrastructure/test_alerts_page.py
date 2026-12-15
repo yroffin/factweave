@@ -8,10 +8,10 @@ from nicegui import ui
 from nicegui.testing import user_simulation
 from test_facts_page import DEMO, count, fact_ids, open_facts, seed, texts, until
 
-import factweave.infrastructure.web.alerts_page as alerts_page
 from factweave.domain.checks import AlertFilter
 from factweave.infrastructure.web.alerts_page import counts_text
 from factweave.infrastructure.web.facts_page import checks_summary
+from factweave.infrastructure.web.i18n import t
 
 pytestmark = pytest.mark.anyio
 
@@ -59,7 +59,7 @@ async def test_alerts_grouped_by_severity_with_sources_and_facts_link(make_ui: M
     cons = vigy.entities["cons"]
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo/alerts")
-        await user.should_see(alerts_page.NO_ALERT_MESSAGE, marker="no-alert")
+        await user.should_see(t("alerts.empty"), marker="no-alert")
         user.find(marker="run-checks").click()
         await user.should_see(DURATION, marker="alert-message")
         assert texts(user, "severity-warning") == ["warning (1)"]
@@ -98,7 +98,7 @@ async def test_dismiss_with_a_note_then_undo(make_ui: MakeUi) -> None:
         await user.should_see(marker="dismiss-note")
         user.find(marker="dismiss-note").type("the CCTP is outdated")
         user.find(marker="confirm-dismiss").click()
-        await user.should_see(alerts_page.NO_ALERT_MESSAGE, marker="no-alert")
+        await user.should_see(t("alerts.empty"), marker="no-alert")
         assert texts(user, "alert-counts") == ["0 errors · 0 warnings · 0 info · 1 dismissed"]
 
         user.find(marker="show-dismissed").click()
@@ -126,6 +126,6 @@ async def test_dismissing_needs_no_note_and_can_be_cancelled(make_ui: MakeUi) ->
         user.find(marker=f"dismiss alert-{alert.id}").click()
         await user.should_see(marker="confirm-dismiss")
         user.find(marker="confirm-dismiss").click()
-        await user.should_see(alerts_page.NO_ALERT_MESSAGE, marker="no-alert")
+        await user.should_see(t("alerts.empty"), marker="no-alert")
     stored = world.alerts.alert(DEMO, alert.id)
     assert stored is not None and stored.dismiss_note is None

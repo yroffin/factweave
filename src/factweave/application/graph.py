@@ -27,7 +27,7 @@ def parse_language(raw: str) -> QueryLanguage:
         return QueryLanguage(raw)
     except ValueError as error:
         allowed = ", ".join(language.value for language in QueryLanguage)
-        raise InvalidArgumentError("language", f"must be one of {allowed}, got {raw!r}") from error
+        raise InvalidArgumentError.not_one_of("language", allowed, raw) from error
 
 
 class QueryGraph:
@@ -46,9 +46,9 @@ class QueryGraph:
     ) -> GraphResult:
         parsed = parse_language(language)
         if not 1 <= limit <= MAX_ROWS:
-            raise InvalidArgumentError("limit", f"must be between 1 and {MAX_ROWS}, got {limit}")
+            raise InvalidArgumentError.out_of_range("limit", 1, MAX_ROWS, limit)
         if not text.strip():
-            raise InvalidArgumentError("query", "must not be empty")
+            raise InvalidArgumentError.empty("query")
         return self._graphs.query(project, text, parsed, limit)
 
 

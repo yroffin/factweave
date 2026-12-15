@@ -4,10 +4,8 @@ from nicegui import ui
 
 from factweave.application.projects import CreateProject, ListProjects
 from factweave.domain.projects import InvalidProjectNameError, ProjectAlreadyExistsError
+from factweave.infrastructure.web.i18n import error_text, t
 from factweave.infrastructure.web.theme import card, page_column
-
-INVALID_NAME_MESSAGE = "Use only lowercase letters, digits and -"
-NO_PROJECT_MESSAGE = "No project yet."
 
 
 class HomePage:
@@ -20,16 +18,16 @@ class HomePage:
     def render(self) -> None:
         with page_column("max-w-3xl"):
             with ui.column().classes("gap-1"):
-                ui.label("Projects").classes("text-2xl font-semibold tracking-tight text-slate-900")
-                ui.label("Manage document workspaces and review extracted facts.").classes(
-                    "text-sm text-slate-500"
+                ui.label(t("home.title")).classes(
+                    "text-2xl font-semibold tracking-tight text-slate-900"
                 )
+                ui.label(t("home.subtitle")).classes("text-sm text-slate-500")
 
             with card("w-full p-5 gap-3"):
-                ui.label("New project").classes("text-sm font-semibold text-slate-700")
+                ui.label(t("home.new_project")).classes("text-sm font-semibold text-slate-700")
                 with ui.row().classes("w-full items-start gap-3"):
                     name_input = (
-                        ui.input("Project name", placeholder="e.g. vigy-moe")
+                        ui.input(t("common.project_name"), placeholder=t("home.name_placeholder"))
                         .props("outlined dense")
                         .classes("grow")
                         .mark("project-name")
@@ -39,7 +37,7 @@ class HomePage:
                         self._submit(name_input, project_list)
 
                     name_input.on("keydown.enter", submit)
-                    ui.button("Create", icon="add", on_click=submit).props(
+                    ui.button(t("home.create"), icon="add", on_click=submit).props(
                         "unelevated no-caps"
                     ).classes("mt-0.5").mark("create")
 
@@ -53,7 +51,7 @@ class HomePage:
             if not names:
                 with card("w-full p-8 items-center text-center gap-2"):
                     ui.icon("folder_open", size="lg").classes("text-slate-300")
-                    ui.label(NO_PROJECT_MESSAGE).classes("text-sm text-slate-500")
+                    ui.label(t("home.empty")).classes("text-sm text-slate-500")
             for name in names:
                 with (
                     card("w-full p-0 hover:border-indigo-300 transition-colors"),
@@ -72,12 +70,12 @@ class HomePage:
         try:
             name = self._create_project.execute(raw_name)
         except InvalidProjectNameError:
-            name_input.error = INVALID_NAME_MESSAGE
+            name_input.error = t("home.invalid_name")
             return
         except ProjectAlreadyExistsError as error:
-            name_input.error = str(error)
+            name_input.error = error_text(error)
             return
         name_input.error = None
         name_input.value = ""
         self._fill_project_list(project_list)
-        ui.notify(f"Project {name} created", type="positive")
+        ui.notify(t("home.created", name=name), type="positive")

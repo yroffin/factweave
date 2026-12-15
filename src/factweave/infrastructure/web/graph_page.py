@@ -34,14 +34,13 @@ from factweave.domain.graph import (
 )
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.facts_page import format_value
+from factweave.infrastructure.web.i18n import error_text, t, tn
 from factweave.infrastructure.web.sources import show_source, source_panel
 from factweave.infrastructure.web.theme import back_link, card, page_column
 
 DEFAULT_KINDS = frozenset({"issue", ALERT})
 """Shown when the page opens: issues and alerts."""
 STATUSES = (FactStatus.PROPOSED.value, FactStatus.VALIDATED.value)
-TOO_MANY_MESSAGE = "{count} nodes match: more than " + str(MAX_VIEW_NODES) + ". Filter first."
-EMPTY_MESSAGE = "No node matches the filters."
 _GRAPH_ERRORS = (GraphRebuildError,)
 _QUERY_ERRORS = (InvalidArgumentError, GraphQueryError, GraphRebuildError)
 
@@ -57,9 +56,11 @@ class GraphPageUseCases:
 
 def info_text(info: GraphInfo) -> str:
     """`Rebuilt 2026-12-15 10:04:31 UTC · 121 nodes · 266 edges`."""
-    return (
-        f"Rebuilt {info.built_at:%Y-%m-%d %H:%M:%S %Z}".rstrip()
-        + f" · {info.nodes} nodes · {info.edges} edges"
+    return t(
+        "graph.info",
+        built_at=f"{info.built_at:%Y-%m-%d %H:%M:%S %Z}".rstrip(),
+        nodes=tn("counts.nodes", info.nodes),
+        edges=tn("counts.edges", info.edges),
     )
 
 
@@ -155,7 +156,7 @@ class GraphPage:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
                 with card("w-full p-6"):
-                    ui.label(str(error)).classes("text-negative").mark("not-found")
+                    ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
             self._body(project)
 
@@ -163,7 +164,7 @@ class GraphPage:
         use_cases = self._use_cases
         state = _State()
         with ui.row().classes("w-full items-center gap-3"):
-            ui.label(f"Graph of {project}").classes(
+            ui.label(t("graph.title", project=project)).classes(
                 "text-2xl font-semibold tracking-tight text-slate-900"
             )
             spinner = ui.spinner(size="sm").mark("graph-spinner")
@@ -171,38 +172,44 @@ class GraphPage:
             info = ui.label().classes("text-sm text-slate-600 tabular-nums").mark("graph-info")
             ui.space()
             for text, target, marker in (
-                ("Facts", f"/projects/{project}/facts", "facts-link"),
-                ("Alerts", f"/projects/{project}/alerts", "alerts-link"),
+                (t("common.facts"), f"/projects/{project}/facts", "facts-link"),
+                (t("common.alerts"), f"/projects/{project}/alerts", "alerts-link"),
             ):
                 ui.link(text, target).classes(
                     "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
                 ).mark(marker)
         with ui.row().classes("w-full no-wrap items-start gap-5"):
             with card("w-60 shrink-0 p-4 gap-2"):
-                ui.label("Entity types").classes(
+                ui.label(t("common.entity_types")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-500"
                 )
                 types_box = ui.column().classes("gap-0").mark("type-filters")
-                ui.label("Status").classes(
+                ui.label(t("common.status")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-500 pt-2"
                 )
                 status_boxes = {
-                    status: ui.checkbox(status, value=True)
+                    status: ui.checkbox(t(f"status.{status}"), value=True)
                     .props("dense")
                     .mark(f"status-filter status-{status}")
                     for status in STATUSES
                 }
                 flagged_box = (
-                    ui.checkbox("Only with alerts or conflicts").props("dense").mark("flagged-only")
+                    ui.checkbox(t("graph.flagged_only")).props("dense").mark("flagged-only")
                 )
                 sources_box = (
-                    ui.checkbox("Show fragments and documents").props("dense").mark("show-sources")
+                    ui.checkbox(t("graph.show_sources")).props("dense").mark("show-sources")
                 )
-                ui.label("Around the selected node").classes(
+                ui.label(t("graph.around")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-500 pt-2"
                 )
                 depth_select = (
-                    ui.select({0: "whole graph", 1: "1 step", 2: "2 steps", 3: "3 steps"}, value=0)
+                    ui.select(
+                        {
+                            0: t("graph.depth_whole"),
+                            **{depth: tn("graph.depth_steps", depth) for depth in (1, 2, 3)},
+                        },
+                        value=0,
+                    )
                     .props("dense outlined")
                     .classes("w-full")
                     .mark("depth")
@@ -212,7 +219,7 @@ class GraphPage:
                 chart = ui.echart(chart_options([], []))
                 chart.classes("w-full h-[600px]").mark("graph-chart")
                 back_button = (
-                    ui.button("Back to the filters", icon="filter_alt")
+                    ui.button(t("graph.back_to_filters"), icon="filter_alt")
                     .props("flat dense no-caps")
                     .mark("back-to-filters")
                 )
@@ -227,18 +234,20 @@ class GraphPage:
 
         with card("w-full p-4 gap-3"):
             with ui.row().classes("w-full items-center gap-2"):
-                ui.label("Query (Cypher)").classes("text-sm font-semibold text-slate-900")
+                ui.label(t("graph.query_title")).classes("text-sm font-semibold text-slate-900")
                 ui.space()
                 with (
-                    ui.button("Examples", icon="list").props("flat dense no-caps").mark("examples"),
+                    ui.button(t("graph.examples"), icon="list")
+                    .props("flat dense no-caps")
+                    .mark("examples"),
                     ui.menu(),
                 ):
                     for number, example in enumerate(EXAMPLE_QUERIES, start=1):
-                        ui.menu_item(example.title, partial(use_example, example.query)).mark(
-                            f"example example-{number}"
-                        )
+                        ui.menu_item(
+                            t(f"graph.example_{number}"), partial(use_example, example.query)
+                        ).mark(f"example example-{number}")
                 run_button = (
-                    ui.button("Run", icon="play_arrow")
+                    ui.button(t("common.run"), icon="play_arrow")
                     .props("unelevated no-caps color=primary")
                     .mark("run-query")
                 )
@@ -259,8 +268,8 @@ class GraphPage:
             try:
                 view = await run.io_bound(use_cases.view_graph.execute, project, state.view_filter)
             except _GRAPH_ERRORS as error:
-                ui.notify(str(error), type="negative")
-                message.text = str(error)
+                ui.notify(error_text(error), type="negative")
+                message.text = error_text(error)
                 return
             finally:
                 busy(-1)
@@ -270,10 +279,10 @@ class GraphPage:
                 fill_types()
             back_button.set_visibility(state.view_filter.only_keys is not None)
             if view.too_many is not None:
-                message.text = TOO_MANY_MESSAGE.format(count=view.too_many)
+                message.text = t("graph.too_many", count=view.too_many, max=MAX_VIEW_NODES)
                 draw([], [])
             else:
-                message.text = "" if view.nodes else EMPTY_MESSAGE
+                message.text = "" if view.nodes else t("graph.empty")
                 draw(view.nodes, view.edges)
 
         def draw(nodes: list[GraphNode], edges: list[GraphEdge]) -> None:
@@ -326,7 +335,7 @@ class GraphPage:
             try:
                 found = await run.io_bound(use_cases.view_graph.details, project, key)
             except _GRAPH_ERRORS as error:
-                ui.notify(str(error), type="negative")
+                ui.notify(error_text(error), type="negative")
                 return
             finally:
                 busy(-1)
@@ -357,18 +366,18 @@ class GraphPage:
                         ).mark("node-property")
                     if node.kind == FRAGMENT and found.document is not None:
                         ui.button(
-                            "Open the fragment",
+                            t("graph.open_fragment"),
                             icon="description",
                             on_click=partial(open_fragment, node, found.document),
                         ).props("flat dense no-caps size=sm").classes("text-indigo-600").mark(
                             "open-fragment"
                         )
                 if found.alerts:
-                    ui.label("Alerts").classes(
+                    ui.label(t("common.alerts")).classes(
                         "text-xs font-semibold uppercase tracking-wider text-slate-500 pt-2"
                     )
                     for alert in found.alerts:
-                        severity = alert.properties.get("severity")
+                        severity = t(f"severity.{alert.properties.get('severity')}")
                         ui.label(f"{severity} · {alert.properties.get('message')}").classes(
                             "text-sm text-slate-700"
                         ).mark("node-alert")
@@ -377,7 +386,7 @@ class GraphPage:
             entity_id = node.properties.get("entity_id")
             if not isinstance(entity_id, int):
                 return
-            ui.label(str(node.properties.get("status"))).classes("text-xs text-slate-500")
+            ui.label(t(f"status.{node.properties.get('status')}")).classes("text-xs text-slate-500")
             page = await run.io_bound(
                 use_cases.list_facts.execute,
                 project,
@@ -397,7 +406,11 @@ class GraphPage:
                             ).mark("node-value")
                             for fact in value.facts:
                                 ui.button(
-                                    f"{fact.document_name} #{fact.fragment_id}",
+                                    t(
+                                        "common.fragment_ref",
+                                        document=fact.document_name,
+                                        fragment_id=fact.fragment_id,
+                                    ),
                                     on_click=partial(
                                         show_source,
                                         panel,
@@ -412,7 +425,7 @@ class GraphPage:
                                     "text-indigo-600 font-mono"
                                 ).mark(f"node-source fact-{fact.id}")
             facts_url = f"/projects/{project}/facts?entities={entity_id}"
-            ui.link("Open in the Facts page", facts_url).classes(
+            ui.link(t("graph.open_in_facts"), facts_url).classes(
                 "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline pt-2"
             ).mark("node-facts-link")
 
@@ -439,7 +452,7 @@ class GraphPage:
             except _QUERY_ERRORS as error:
                 result_box.clear()
                 with result_box:
-                    ui.label(str(error)).classes(
+                    ui.label(error_text(error)).classes(
                         "text-sm text-negative font-mono whitespace-pre-wrap"
                     ).mark("query-error")
                 return
@@ -454,13 +467,13 @@ class GraphPage:
             with result_box:
                 with ui.row().classes("w-full items-center gap-3"):
                     ui.label(
-                        f"{len(result.rows)} row{'' if len(result.rows) == 1 else 's'}"
-                        + (" (truncated)" if result.truncated else "")
+                        tn("counts.rows", len(result.rows))
+                        + (" " + t("graph.truncated") if result.truncated else "")
                     ).classes("text-sm text-slate-600").mark("result-count")
                     ui.space()
                     if result.nodes:
                         ui.button(
-                            "Show in the view", icon="hub", on_click=show_result_in_view
+                            t("graph.show_in_view"), icon="hub", on_click=show_result_in_view
                         ).props("flat dense no-caps").mark("show-in-view")
                 columns = [
                     {"name": f"c{i}", "label": name, "field": f"c{i}", "align": "left"}

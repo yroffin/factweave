@@ -51,11 +51,19 @@ from factweave.infrastructure.web.document_page import DocumentPage, DocumentPag
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.graph_page import GraphPage, GraphPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
+from factweave.infrastructure.web.i18n import TRANSLATOR, Language
 from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
 from factweave.infrastructure.web.tools_page import ToolsPage
 from factweave.infrastructure.yaml_profiles import YamlProfileRepository
 
 PROFILES = Path(__file__).resolve().parents[2] / "profiles"
+
+
+@pytest.fixture(autouse=True)
+def english_ui(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The UI tests were written against the English texts: run them in English. The
+    French default is checked in test_i18n.py."""
+    monkeypatch.setattr(TRANSLATOR, "default", Language.EN)
 
 
 @dataclass

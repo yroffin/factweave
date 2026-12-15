@@ -25,7 +25,9 @@ from factweave.domain.review import (
     FactNotFoundError,
     RelationNotFoundError,
     ReviewDecision,
+    ReviewedItem,
     ReviewNotAllowedError,
+    ReviewRefusal,
     entity_change,
     reviewed_status,
 )
@@ -65,7 +67,7 @@ class ReviewFact:
             fact = self._store.fact(project, fact_id)
             if fact is None:
                 raise FactNotFoundError(fact_id)
-            status = reviewed_status(f"Fact {fact_id}", fact.status, decision)
+            status = reviewed_status(ReviewedItem.FACT, fact_id, fact.status, decision)
             entity = _entity(self._store, project, fact.entity_id)
             changes = (StatusChange(fact_id, status),)
             self._store.apply_review(
@@ -109,7 +111,7 @@ class ResolveConflict:
             if fact is None:
                 raise FactNotFoundError(fact_id)
             if fact.status is FactStatus.REJECTED:
-                raise ReviewNotAllowedError(f"Fact {fact_id} is rejected: undo it first")
+                raise ReviewNotAllowedError(ReviewRefusal.FACT_REJECTED, fact_id)
             entity = _entity(self._store, project, fact.entity_id)
             many = many_attributes(bound_profile(self._store, self._profiles, project))
             [group] = [
@@ -119,7 +121,7 @@ class ResolveConflict:
             ]
             if group.agreement is not Agreement.CONFLICT:
                 raise ReviewNotAllowedError(
-                    f"Attribute {fact.attribute} of entity {entity.entity.id} is not in conflict"
+                    ReviewRefusal.NOT_IN_CONFLICT, entity.entity.id, attribute=fact.attribute
                 )
             changes = []
             for value in group.values:
@@ -172,9 +174,7 @@ class ReviewEntity:
             current = entity.entity.status
             if decision is EntityDecision.VALIDATE:
                 if current is FactStatus.REJECTED:
-                    raise ReviewNotAllowedError(
-                        f"Entity {entity_id} is rejected: undo one of its facts first"
-                    )
+                    raise ReviewNotAllowedError(ReviewRefusal.ENTITY_REJECTED, entity_id)
                 changes = tuple(
                     StatusChange(f.id, FactStatus.VALIDATED)
                     for f in entity.facts
@@ -228,7 +228,7 @@ class ReviewRelation:
             relation = self._store.relation(project, relation_id)
             if relation is None:
                 raise RelationNotFoundError(relation_id)
-            status = reviewed_status(f"Relation {relation_id}", relation.status, decision)
+            status = reviewed_status(ReviewedItem.RELATION, relation_id, relation.status, decision)
             self._store.apply_review(
                 project,
                 Review(

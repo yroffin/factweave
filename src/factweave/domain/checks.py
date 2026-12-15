@@ -139,8 +139,22 @@ class AlertNotFoundError(Exception):
         self.alert_id = alert_id
 
 
+class AlertNotOpenReason(StrEnum):
+    ALREADY_DISMISSED = "already_dismissed"
+    NOT_DISMISSED = "not_dismissed"
+
+
 class AlertNotOpenError(Exception):
     """Dismissing a dismissed alert, or restoring an open one."""
+
+    def __init__(self, reason: AlertNotOpenReason, alert_id: int) -> None:
+        if reason is AlertNotOpenReason.ALREADY_DISMISSED:
+            message = f"Alert {alert_id} is already dismissed"
+        else:
+            message = f"Alert {alert_id} is not dismissed: nothing to undo"
+        super().__init__(message)
+        self.reason = reason
+        self.alert_id = alert_id
 
 
 class CheckRunner(Protocol):

@@ -9,6 +9,7 @@ from nicegui import run, ui
 from factweave.application.reading import GetFragments
 from factweave.domain.documents import FragmentNotFoundError
 from factweave.domain.projects import ProjectName
+from factweave.infrastructure.web.i18n import error_text, t
 from factweave.infrastructure.web.theme import card
 
 
@@ -55,7 +56,7 @@ async def show_source(
     try:
         selection = await run.io_bound(get_fragments.execute, project, [fragment_id])
     except FragmentNotFoundError as error:
-        ui.notify(str(error), type="negative")
+        ui.notify(error_text(error), type="negative")
         return
     [fragment] = selection.fragments
     panel.clear()
@@ -66,9 +67,9 @@ async def show_source(
             ui.label(document_name).classes("text-base font-semibold text-slate-900").mark(
                 "source-document"
             )
-            ui.button("Close", icon="close", on_click=lambda: panel.set_visibility(False)).props(
-                "flat dense no-caps size=sm"
-            ).classes("text-slate-600").mark("close-source")
+            ui.button(
+                t("common.close"), icon="close", on_click=lambda: panel.set_visibility(False)
+            ).props("flat dense no-caps size=sm").classes("text-slate-600").mark("close-source")
         with ui.column().classes("w-full p-4 gap-3"):
             with ui.row().classes("items-center gap-2 text-xs text-slate-500 flex-wrap"):
                 ui.label(f"#{fragment.id}").classes(
@@ -76,7 +77,9 @@ async def show_source(
                 ).mark("source-fragment-id")
                 if fragment.pages:
                     pages = ", ".join(str(page) for page in fragment.pages)
-                    ui.label(f"p. {pages}").classes("tabular-nums").mark("source-pages")
+                    ui.label(t("common.pages", pages=pages)).classes("tabular-nums").mark(
+                        "source-pages"
+                    )
                 if fragment.headings:
                     ui.label(" > ".join(fragment.headings)).classes(
                         "font-medium text-slate-600"
@@ -87,11 +90,11 @@ async def show_source(
                 "bg-slate-50 p-3 rounded-lg border border-slate-200 max-h-[60vh] overflow-y-auto"
             ).mark("source-text")
             if raw_text and not found:
-                ui.label("Raw text not found in the fragment").classes(
+                ui.label(t("sources.raw_text_not_found")).classes(
                     "text-xs text-warning font-medium"
                 ).mark("raw-text-not-found")
             ui.link(
-                "Open in the document",
+                t("sources.open_in_document"),
                 f"/projects/{project}/documents/{document_id}?fragment={fragment.id}",
             ).classes(
                 "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"

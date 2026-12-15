@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from mcp.server.mcpserver import MCPServer
 from nicegui import ui
+from nicegui.events import ValueChangeEventArguments
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from factweave.infrastructure.web.alerts_page import AlertsPage
@@ -13,6 +14,7 @@ from factweave.infrastructure.web.document_page import DocumentPage
 from factweave.infrastructure.web.facts_page import FactsPage
 from factweave.infrastructure.web.graph_page import GraphPage
 from factweave.infrastructure.web.home_page import HomePage
+from factweave.infrastructure.web.i18n import Language, current_language, set_language, t
 from factweave.infrastructure.web.project_page import ProjectPage
 from factweave.infrastructure.web.theme import apply_theme
 from factweave.infrastructure.web.tools_page import ToolsPage
@@ -41,22 +43,40 @@ class Shell:
 
     def render(self) -> None:
         apply_theme()
-        with (
-            ui.header().classes(
-                "bg-slate-900 text-white border-b border-slate-800 "
-                "px-6 py-3 shadow-none items-center"
-            ),
-            ui.row().classes("w-full max-w-screen-2xl mx-auto items-center justify-between"),
+
+        def choose(event: ValueChangeEventArguments[str]) -> None:
+            language = Language(event.value)
+            if language is current_language():
+                return
+            set_language(language)
+            header.refresh()
+            pages.refresh()
+
+        @ui.refreshable
+        def header() -> None:
+            with ui.row().classes("w-full max-w-screen-2xl mx-auto items-center justify-between"):
+                with ui.row().classes("items-center gap-2.5"):
+                    ui.icon("hub", size="sm").classes("text-indigo-400")
+                    ui.link("factweave", "/").classes(
+                        "text-white text-lg font-semibold tracking-tight no-underline"
+                    )
+                with ui.row().classes("items-center gap-4"):
+                    ui.link(t("shell.tools"), "/tools").classes(
+                        "text-sm font-medium text-slate-300 hover:text-white no-underline"
+                    ).mark("nav-tools")
+                    ui.select(
+                        {language.value: t(f"language.{language.value}") for language in Language},
+                        value=current_language().value,
+                        on_change=choose,
+                    ).props(
+                        f'dense borderless dark options-dense aria-label="{t("language.label")}"'
+                    ).classes("text-sm").mark("language")
+
+        with ui.header().classes(
+            "bg-slate-900 text-white border-b border-slate-800 px-6 py-3 shadow-none items-center"
         ):
-            with ui.row().classes("items-center gap-2.5"):
-                ui.icon("hub", size="sm").classes("text-indigo-400")
-                ui.link("factweave", "/").classes(
-                    "text-white text-lg font-semibold tracking-tight no-underline"
-                )
-            ui.link("Tools", "/tools").classes(
-                "text-sm font-medium text-slate-300 hover:text-white no-underline"
-            ).mark("nav-tools")
-        ui.sub_pages(
+            header()
+        pages = ui.sub_pages(
             {
                 "/": self._home_page.render,
                 "/projects/{name}": self._project_page.render,

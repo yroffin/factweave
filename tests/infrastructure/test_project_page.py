@@ -17,7 +17,7 @@ from factweave.domain.documents import (
     DocumentFileName,
 )
 from factweave.domain.projects import ProjectName
-from factweave.infrastructure.web.project_page import NO_DOCUMENT_MESSAGE
+from factweave.infrastructure.web.i18n import t
 
 pytestmark = pytest.mark.anyio
 
@@ -51,7 +51,7 @@ async def test_project_link_opens_the_project_page(make_ui: MakeUi) -> None:
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/")
         user.find(marker="project").click()
-        await user.should_see(NO_DOCUMENT_MESSAGE)
+        await user.should_see(t("project.empty"))
         await user.should_see("demo")
 
 
@@ -138,7 +138,7 @@ async def test_file_larger_than_the_limit_is_refused(make_ui: MakeUi) -> None:
         await user.open("/projects/demo")
         await upload(user, "big.pdf", b"x" * (1024 * 1024 + 1))
         await wait_for(user, "File larger than 1 MB", marker="upload-error")
-        await user.should_see(NO_DOCUMENT_MESSAGE)
+        await user.should_see(t("project.empty"))
     assert list((world.root / "demo" / "files").iterdir()) == []
     assert not (world.root / "demo" / "db.sqlite").exists()
 
@@ -269,7 +269,7 @@ async def test_delete_removes_the_document_its_fragments_and_file(make_ui: MakeU
         await user.should_see("Delete sample.pdf?", marker="confirm-title")
         user.find(marker="confirm-delete").click()
         await user.should_see("Document sample.pdf deleted")
-        await user.should_see(NO_DOCUMENT_MESSAGE)
+        await user.should_see(t("project.empty"))
         await user.open("/projects/demo/documents/1")
         await user.should_see("Document 1 not found")
 

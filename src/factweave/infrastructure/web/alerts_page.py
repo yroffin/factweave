@@ -23,11 +23,11 @@ from factweave.domain.checks import (
 from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.facts_page import checks_summary
+from factweave.infrastructure.web.i18n import error_text, t, tn
 from factweave.infrastructure.web.sources import show_source, source_panel
 from factweave.infrastructure.web.theme import back_link, card, page_column
 
 ALERTS_PER_PAGE = 50
-NO_ALERT_MESSAGE = "No open alert. Run the checks to compare the facts."
 _SEVERITY_COLORS = {Severity.ERROR: "negative", Severity.WARNING: "warning", Severity.INFO: "info"}
 _ERRORS = (AlertNotFoundError, AlertNotOpenError)
 
@@ -43,9 +43,13 @@ class AlertsPageUseCases:
 
 def counts_text(error: int, warning: int, info: int, dismissed: int) -> str:
     """`2 errors · 1 warning · 0 info · 3 dismissed`."""
-    errors = "error" if error == 1 else "errors"
-    warnings = "warning" if warning == 1 else "warnings"
-    return f"{error} {errors} · {warning} {warnings} · {info} info · {dismissed} dismissed"
+    return t(
+        "alerts.counts",
+        errors=tn("counts.errors", error),
+        warnings=tn("counts.warnings", warning),
+        infos=tn("counts.infos", info),
+        dismissed=tn("counts.dismissed", dismissed),
+    )
 
 
 class AlertsPage:
@@ -61,7 +65,7 @@ class AlertsPage:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
                 with card("w-full p-6"):
-                    ui.label(str(error)).classes("text-negative").mark("not-found")
+                    ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
             self._body(page, project)
 
@@ -69,30 +73,34 @@ class AlertsPage:
         use_cases = self._use_cases
         offset = 0
         with ui.row().classes("w-full items-center gap-3"):
-            ui.label(f"Alerts of {project}").classes(
+            ui.label(t("alerts.title", project=project)).classes(
                 "text-2xl font-semibold tracking-tight text-slate-900"
             )
             ui.space()
-            ui.link("Facts", f"/projects/{project}/facts").classes(
+            ui.link(t("common.facts"), f"/projects/{project}/facts").classes(
                 "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
             ).mark("facts-link")
             run_button = (
-                ui.button("Run checks", icon="rule")
+                ui.button(t("common.run_checks"), icon="rule")
                 .props("unelevated no-caps color=primary")
                 .mark("run-checks")
             )
         with ui.row().classes("w-full items-center gap-4"):
             counts = ui.label().classes("text-sm text-slate-600 tabular-nums").mark("alert-counts")
             ui.space()
-            dismissed_box = ui.checkbox("Show dismissed").props("dense").mark("show-dismissed")
+            dismissed_box = (
+                ui.checkbox(t("alerts.show_dismissed")).props("dense").mark("show-dismissed")
+            )
             previous_button = (
-                ui.button("Previous", icon="chevron_left")
+                ui.button(t("common.previous"), icon="chevron_left")
                 .props("flat dense no-caps")
                 .mark("previous")
             )
             counter = ui.label().classes("text-sm text-slate-600 tabular-nums").mark("counter")
             next_button = (
-                ui.button("Next", icon="chevron_right").props("flat dense no-caps").mark("next")
+                ui.button(t("common.next"), icon="chevron_right")
+                .props("flat dense no-caps")
+                .mark("next")
             )
         with ui.row().classes("w-full no-wrap items-start gap-5"):
             sections = ui.column().classes("grow min-w-0 gap-4").mark("alerts")
@@ -110,7 +118,9 @@ class AlertsPage:
                 ALERTS_PER_PAGE,
             )
             first = offset + 1 if listed.alerts else 0
-            counter.text = f"{first}\u2013{offset + len(listed.alerts)} of {listed.total}"
+            counter.text = t(
+                "common.range", first=first, last=offset + len(listed.alerts), total=listed.total
+            )
             previous_button.set_enabled(offset > 0)
             next_button.set_enabled(listed.next_offset is not None)
             sections.clear()
@@ -118,14 +128,20 @@ class AlertsPage:
                 if not listed.alerts:
                     with card("w-full p-10 items-center text-center gap-2"):
                         ui.icon("rule", size="lg").classes("text-slate-300")
-                        ui.label(NO_ALERT_MESSAGE).classes("text-sm text-slate-500").mark(
+                        ui.label(t("alerts.empty")).classes("text-sm text-slate-500").mark(
                             "no-alert"
                         )
                 for severity in sorted(Severity, key=lambda s: s.rank):
                     alerts = [a for a in listed.alerts if a.severity is severity]
                     if not alerts:
                         continue
-                    ui.label(f"{severity.value} ({len(alerts)})").classes(
+                    ui.label(
+                        t(
+                            "alerts.group",
+                            severity=t(f"severity.{severity.value}"),
+                            count=len(alerts),
+                        )
+                    ).classes(
                         "text-xs font-semibold uppercase tracking-wider text-slate-500 pt-2"
                     ).mark(f"severity-{severity.value}")
                     for alert in alerts:
@@ -141,7 +157,7 @@ class AlertsPage:
             try:
                 result = await run.io_bound(use_cases.run_checks.execute, project)
             except ProfileNotFoundError as error:
-                ui.notify(str(error), type="negative")
+                ui.notify(error_text(error), type="negative")
             else:
                 found = result.counts
                 ui.notify(checks_summary(found.error, found.warning, found.info))
@@ -153,27 +169,27 @@ class AlertsPage:
             try:
                 await run.io_bound(call)
             except _ERRORS as error:
-                ui.notify(str(error), type="negative")
+                ui.notify(error_text(error), type="negative")
             show()
 
         async def dismiss(alert_id: int) -> None:
             with page, ui.dialog() as dialog, card("p-5 gap-3 min-w-80"):
-                ui.label(f"Dismiss alert {alert_id}?").classes(
+                ui.label(t("alerts.dismiss_title", alert_id=alert_id)).classes(
                     "text-lg font-semibold text-slate-900"
                 ).mark("dismiss-title")
                 note = (
-                    ui.input("Note (optional)")
+                    ui.input(t("common.note_optional"))
                     .props("outlined dense")
                     .classes("w-full")
                     .mark("dismiss-note")
                 )
                 with ui.row().classes("w-full justify-end gap-2 pt-2"):
-                    ui.button("Cancel", on_click=lambda: dialog.submit(None)).props(
+                    ui.button(t("common.cancel"), on_click=lambda: dialog.submit(None)).props(
                         "flat no-caps"
                     ).mark("cancel-dismiss")
-                    ui.button("Dismiss", on_click=lambda: dialog.submit(note.value or "")).props(
-                        "unelevated no-caps color=primary"
-                    ).mark("confirm-dismiss")
+                    ui.button(
+                        t("common.dismiss"), on_click=lambda: dialog.submit(note.value or "")
+                    ).props("unelevated no-caps color=primary").mark("confirm-dismiss")
             result = await dialog
             dialog.delete()
             if isinstance(result, str):
@@ -203,22 +219,26 @@ class AlertsPage:
     def _card(self, project: ProjectName, alert: Alert, actions: "_AlertActions") -> None:
         with card("w-full p-4 gap-2").mark(f"alert alert-{alert.id}"):
             with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
-                ui.badge(alert.severity.value, color=_SEVERITY_COLORS[alert.severity]).props(
-                    "outline"
-                ).mark("alert-severity")
+                ui.badge(
+                    t(f"severity.{alert.severity.value}"), color=_SEVERITY_COLORS[alert.severity]
+                ).props("outline").mark("alert-severity")
                 ui.label(alert.check_id).classes("text-xs font-mono text-slate-500").mark(
                     "alert-check"
                 )
                 if alert.dismissed:
-                    ui.badge("dismissed", color="grey").props("outline").mark("alert-dismissed")
+                    ui.badge(t("alerts.dismissed"), color="grey").props("outline").mark(
+                        "alert-dismissed"
+                    )
                 ui.space()
                 if alert.dismissed:
-                    ui.button("Undo", icon="undo", on_click=partial(actions.undo, alert.id)).props(
-                        "flat dense no-caps size=sm"
-                    ).classes("text-slate-600").mark(f"undo-dismiss alert-{alert.id}")
+                    ui.button(
+                        t("common.undo"), icon="undo", on_click=partial(actions.undo, alert.id)
+                    ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
+                        f"undo-dismiss alert-{alert.id}"
+                    )
                 else:
                     ui.button(
-                        "Dismiss",
+                        t("common.dismiss"),
                         icon="visibility_off",
                         on_click=partial(actions.dismiss, alert.id),
                     ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
@@ -229,16 +249,24 @@ class AlertsPage:
             )
             if alert.proposed_count:
                 ui.label(
-                    f"{alert.proposed_count} of {len(alert.facts)} facts still proposed"
+                    t(
+                        "alerts.proposed_count",
+                        proposed=alert.proposed_count,
+                        total=len(alert.facts),
+                    )
                 ).classes("text-xs text-slate-500").mark("alert-proposed")
             if alert.dismiss_note:
-                ui.label(f"Note: {alert.dismiss_note}").classes(
+                ui.label(t("common.note", note=alert.dismiss_note)).classes(
                     "text-xs text-slate-700 bg-slate-100 px-2 py-0.5 rounded"
                 ).mark("dismiss-note-text")
             with ui.row().classes("w-full items-center gap-1 flex-wrap"):
                 for fact in alert.facts:
                     ui.button(
-                        f"{fact.document_name} #{fact.fragment_id}",
+                        t(
+                            "common.fragment_ref",
+                            document=fact.document_name,
+                            fragment_id=fact.fragment_id,
+                        ),
                         icon="description",
                         on_click=partial(actions.open_source, fact),
                     ).props("flat dense no-caps size=sm").classes("text-indigo-600 font-mono").mark(
@@ -246,7 +274,9 @@ class AlertsPage:
                     )
                 ui.space()
                 ids = ",".join(str(i) for i in alert.entity_ids)
-                ui.link("Facts involved", f"/projects/{project}/facts?entities={ids}").classes(
+                ui.link(
+                    t("alerts.facts_involved"), f"/projects/{project}/facts?entities={ids}"
+                ).classes(
                     "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
                 ).mark("alert-facts")
 

@@ -63,7 +63,7 @@ async def test_create_project_binds_it_to_the_chosen_profile(make_ui: MakeUi) ->
         user.find(marker="create").click()
         await user.should_see("Project odyssee created")
     assert (world.root / "odyssee" / "db.sqlite").exists()  # before any upload
-    assert world.facts.bound_profile(ProjectName("odyssee")) == ProfileBinding("architecture", 1)
+    assert world.facts.bound_profile(ProjectName("odyssee")) == ProfileBinding("architecture", 2)
 
 
 async def test_a_profile_is_required(make_ui: MakeUi) -> None:

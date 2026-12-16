@@ -4,8 +4,12 @@ A profile says what an MCP client may write for one kind of document file: the
 vocabularies, the entity types with their attributes, the relation types and the
 checks. `profiles/tender.yaml` (French public tenders, version 4: 17 entity types, 19
 relation types, 11 checks, 13 method rules) and `profiles/architecture.yaml` (IT
-architecture files, version 1: 11 entity types, 17 relation types, 11 checks, 10
-method rules) are loaded. Keys are English; French domain terms appear only as
+architecture files, version 2: 11 entity types, 30 relation types, 11 checks, 14
+method rules) are loaded. Version 2 of `architecture` adds the links between
+entities: issues and decisions to what they concern (`CONCERNS_*`), people to
+decisions and documents (`CARRIED_BY`, `AUTHORED_BY`, `APPROVED_BY`, `ATTENDED`), and
+`SAME_*_AS` between the entities of two documents describing the same server,
+component, environment, flow or service level. Keys are English; French domain terms appear only as
 vocabulary values (ADR 0001).
 
 Each project uses one profile, chosen when it is created (projects.md, Profile of a
@@ -32,6 +36,10 @@ a relation, checks, method rules); nothing is removed or renamed. So a project b
 to an older version of a profile accepts writes with the loaded one, and its first
 such write binds it to the loaded version. A project bound to a version higher than
 the loaded one refuses writes (facts.md, Profile of a project).
+
+A test keeps a copy of the previous version of a profile (for `architecture`,
+`tests/support/profiles/architecture-v1.yaml`) and checks that the loaded version
+only adds to it.
 
 ## File format
 | Key              | Content                                                          |

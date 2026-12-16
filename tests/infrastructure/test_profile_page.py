@@ -6,9 +6,15 @@ import pytest
 from conftest import UiWorld
 from nicegui import ui
 from nicegui.testing import User, user_simulation
-from test_facts_page import DEMO, seed
+from test_facts_page import DEMO, document, seed
 
-from factweave.domain.facts import ProfileBinding
+from factweave.domain.facts import (
+    EntityRef,
+    ProfileBinding,
+    Proposal,
+    ProposedEntity,
+    ProposedFactLine,
+)
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.web.i18n import t
 
@@ -51,8 +57,8 @@ async def test_a_project_without_profile_chooses_it_on_its_page(make_ui: MakeUi)
         assert profile_select(user).enabled
         profile_select(user).value = "architecture"
         await user.should_see("Profile architecture chosen")
-        await user.should_see("architecture v1", marker="project-profile")
-    assert world.facts.bound_profile(ProjectName("old")) == ProfileBinding("architecture", 1)
+        await user.should_see("architecture v2", marker="project-profile")
+    assert world.facts.bound_profile(ProjectName("old")) == ProfileBinding("architecture", 2)
 
 
 async def test_a_project_without_entity_may_change_its_profile(make_ui: MakeUi) -> None:
@@ -64,8 +70,8 @@ async def test_a_project_without_entity_may_change_its_profile(make_ui: MakeUi) 
         assert profile_select(user).value == "tender"
         assert profile_select(user).enabled
         profile_select(user).value = "architecture"
-        await user.should_see("architecture v1", marker="project-profile")
-    assert world.facts.bound_profile(ODYSSEE) == ProfileBinding("architecture", 1)
+        await user.should_see("architecture v2", marker="project-profile")
+    assert world.facts.bound_profile(ODYSSEE) == ProfileBinding("architecture", 2)
 
 
 async def test_a_project_with_entities_cannot_change_its_profile(make_ui: MakeUi) -> None:
@@ -79,6 +85,27 @@ async def test_a_project_with_entities_cannot_change_its_profile(make_ui: MakeUi
             "Project demo has 6 entities: its profile cannot change", marker="profile-locked"
         )
     assert world.facts.bound_profile(DEMO) == ProfileBinding("tender", 4)
+
+
+async def test_a_write_binds_a_v1_project_to_v2(make_ui: MakeUi) -> None:
+    world = make_ui()
+    _, fragments = document(world, "dat.docx", ["Frontal web : nginx 1.26"])
+    world.facts.bind_profile(DEMO, ProfileBinding("architecture", 1))
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await user.should_see("architecture v1", marker="project-profile")
+    world.propose.execute(
+        DEMO,
+        None,
+        Proposal(
+            entities=(ProposedEntity("web", "component", "Frontal web"),),
+            facts=(ProposedFactLine(EntityRef(key="web"), "name", "Frontal web", fragments[0]),),
+        ),
+    )
+    assert world.facts.bound_profile(DEMO) == ProfileBinding("architecture", 2)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await user.should_see("architecture v2", marker="project-profile")
 
 
 @pytest.mark.parametrize("page", ["", "/facts", "/alerts", "/graph", "/documents/{document}"])
@@ -98,8 +125,9 @@ async def test_the_profile_view_lists_types_and_marks_the_implemented_checks(
     world = make_ui()
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/profiles/architecture")
-        await user.should_see("architecture v1", marker="profile-title")
+        await user.should_see("architecture v2", marker="profile-title")
         await user.should_see("11 entity types")
+        await user.should_see("30 relation types")
         assert len(user.find(marker="profile-entity-type").elements) == 11
         await user.should_see(marker="check-implemented-conflicting_values")
         for check_id in ARCHITECTURE_UNIMPLEMENTED:

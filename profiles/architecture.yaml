@@ -1,8 +1,11 @@
 # Profile "architecture": what an MCP client may write for an IT architecture file
 # (DAT, CMDB extract, flow matrix, meeting minutes, hosting SLA). Keys are English;
 # French wording stays in values and raw_text.
+# Version 2 adds links between entities: issues and decisions to what they concern,
+# people to decisions and documents, and SAME_*_AS between the entities of two
+# documents describing the same thing (docs/changes 0009). It only adds to version 1.
 profile: architecture
-version: 1
+version: 2
 description: >
   IT architecture files of one application: technical architecture document (DAT),
   server inventory (CMDB), network flow matrix, steering committee minutes, hosting
@@ -19,6 +22,10 @@ method:
   - Every source_document entity gets its date. Later documents may supersede earlier ones; never assume which one is right.
   - Report every contradiction, missing element, stale value after a decision, rule violation and copy-paste from another project as an issue, with one evidence fact per fragment involved.
   - Search (fragments_search) before reading a whole document.
+  - Link each issue to every entity it is about (CONCERNS_SERVER, CONCERNS_FLOW, CONCERNS_SERVICE_LEVEL, CONCERNS_DECISION, CONCERNS_DOCUMENT...), each relation citing a fragment of its evidence. HAS_ISSUE alone is not enough.
+  - "Link people through relations as well as attributes: CARRIED_BY for the owner of a decision, AUTHORED_BY and APPROVED_BY for a document's author and approver, ATTENDED for the attendees of minutes. When the owner is a team or a department (not a person), keep only the owner attribute."
+  - "Link two entities describing the same thing in two documents with SAME_*_AS: two servers with the same hostname; two components with the same name and technology; two environments of the same kind; two flows with the same target and port; two service levels of the same kind measuring the same thing (full backups and transaction-log backups are two things). Never within one document, and never when the documents leave a doubt."
+  - A SAME_*_AS relation goes from the entity of the later document to the entity of the earlier one (dates of their source_document), one relation per pair, citing the fragment of its source entity that names it (hostname, flow id, kind).
 
 vocabularies:
   document_kind: [DAT, CMDB_EXTRACT, FLOW_MATRIX, MINUTES, SLA, OTHER]
@@ -157,12 +164,26 @@ relation_types:
   HAS_SERVICE_LEVEL: {source: application, target: service_level}
   OWNS:           {source: person, target: application}
   DECIDED:        {source: decision, target: application}
-  CONCERNS_SERVER:        {source: decision, target: server}
-  CONCERNS_COMPONENT:     {source: decision, target: component}
-  CONCERNS_FLOW:          {source: decision, target: flow}
-  CONCERNS_SERVICE_LEVEL: {source: decision, target: service_level}
-  CONCERNS_PERSON:        {source: decision, target: person}
+  CONCERNS_SERVER:        {source: [decision, issue], target: server}
+  CONCERNS_COMPONENT:     {source: [decision, issue], target: component}
+  CONCERNS_FLOW:          {source: [decision, issue], target: flow}
+  CONCERNS_SERVICE_LEVEL: {source: [decision, issue], target: service_level}
+  CONCERNS_PERSON:        {source: [decision, issue], target: person}
   HAS_ISSUE:      {source: application, target: issue}
+  # Version 2
+  CONCERNS_DECISION:      {source: issue, target: decision}
+  CONCERNS_ENVIRONMENT:   {source: [decision, issue], target: environment}
+  CONCERNS_ZONE:          {source: [decision, issue], target: network_zone}
+  CONCERNS_DOCUMENT:      {source: issue, target: source_document}
+  CARRIED_BY:             {source: decision, target: person}
+  AUTHORED_BY:            {source: source_document, target: person}
+  APPROVED_BY:            {source: source_document, target: person}
+  ATTENDED:               {source: person, target: source_document}
+  SAME_SERVER_AS:         {source: server, target: server}
+  SAME_COMPONENT_AS:      {source: component, target: component}
+  SAME_ENVIRONMENT_AS:    {source: environment, target: environment}
+  SAME_FLOW_AS:           {source: flow, target: flow}
+  SAME_SERVICE_LEVEL_AS:  {source: service_level, target: service_level}
 
 checks:
   - id: conflicting_values

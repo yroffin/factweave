@@ -374,8 +374,16 @@ async def test_profile_read_of_a_project(world: McpWorld) -> None:
     world.project("odyssee")
     world.bind("odyssee", "architecture", 1)
     profile = await world.call("profile_read", project="odyssee")
-    assert (profile["name"], profile["version"]) == ("architecture", 1)
+    assert (profile["name"], profile["version"]) == ("architecture", 2)  # the loaded one
     assert len(profile["entity_types"]) == 11
+    assert len(profile["relation_types"]) == 30
+    relations = {r["name"]: r for r in profile["relation_types"]}
+    assert relations["CONCERNS_SERVER"] == {
+        "name": "CONCERNS_SERVER",
+        "sources": ["decision", "issue"],
+        "target": "server",
+    }
+    assert relations["SAME_SERVER_AS"]["sources"] == ["server"]
 
 
 async def test_profile_read_needs_exactly_one_of_name_and_project(world: McpWorld) -> None:
@@ -944,7 +952,76 @@ async def test_facts_propose_without_profile_uses_the_project_profile(world: Mcp
     assert "Project demo uses profile architecture" in refused
     result = await world.call("facts_propose", project="demo", **conflicting_component(ids))
     assert set(result["entity_ids"]) == {"web"}
-    assert table(world, "SELECT name, version FROM project_profile") == [("architecture", 1)]
+    # Bound to v1, the project is bound to the loaded v2 by its write.
+    assert table(world, "SELECT name, version FROM project_profile") == [("architecture", 2)]
+
+
+def architecture_links(ids: list[int]) -> dict[str, Any]:
+    """Entities linked by the relation types architecture v2 adds."""
+    return {
+        "entities": [
+            {"key": "dat", "type": "source_document", "label": "DAT"},
+            {"key": "srv-dat", "type": "server", "label": "srv-odb-p01 (DAT)"},
+            {"key": "srv-cmdb", "type": "server", "label": "srv-odb-p01 (CMDB)"},
+            {"key": "flow", "type": "flow", "label": "F03"},
+            {"key": "issue", "type": "issue", "label": "RAM differs"},
+            {"key": "d1", "type": "decision", "label": "D1"},
+            {"key": "julien", "type": "person", "label": "Julien Roussel"},
+        ],
+        "facts": [
+            {"entity": "dat", "attribute": "kind", "value": "DAT", "fragment_id": ids[0]},
+            {"entity": "dat", "attribute": "title", "value": "DAT ODYSSEE", "fragment_id": ids[0]},
+            {"entity": "srv-dat", "attribute": "hostname", "value": "srv-odb-p01",
+             "fragment_id": ids[0]},
+            {"entity": "srv-cmdb", "attribute": "hostname", "value": "srv-odb-p01",
+             "fragment_id": ids[1]},
+            {"entity": "flow", "attribute": "description", "value": "Database access",
+             "fragment_id": ids[1]},
+            {"entity": "issue", "attribute": "kind", "value": "contradiction",
+             "fragment_id": ids[0]},
+            {"entity": "issue", "attribute": "summary", "value": "RAM differs",
+             "fragment_id": ids[0]},
+            {"entity": "d1", "attribute": "statement", "value": "Upgrade PostgreSQL",
+             "fragment_id": ids[2]},
+            {"entity": "julien", "attribute": "name", "value": "Julien Roussel",
+             "fragment_id": ids[2]},
+        ],
+        "relations": [
+            {"type": "CONCERNS_SERVER", "source": "issue", "target": "srv-dat",
+             "fragment_id": ids[0]},
+            {"type": "SAME_SERVER_AS", "source": "srv-cmdb", "target": "srv-dat",
+             "fragment_id": ids[1]},
+            {"type": "CARRIED_BY", "source": "d1", "target": "julien", "fragment_id": ids[2]},
+            {"type": "ATTENDED", "source": "julien", "target": "dat", "fragment_id": ids[2]},
+        ],
+    }  # fmt: skip
+
+
+async def test_facts_propose_accepts_the_links_of_architecture_v2(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    world.bind("demo", "architecture", 2)
+    await world.call("facts_propose", project="demo", **architecture_links(ids))
+    assert table(world, "SELECT type FROM relation ORDER BY id") == [
+        ("CONCERNS_SERVER",),
+        ("SAME_SERVER_AS",),
+        ("CARRIED_BY",),
+        ("ATTENDED",),
+    ]
+
+
+async def test_facts_propose_refuses_a_v2_link_between_wrong_types(world: McpWorld) -> None:
+    ids = await imported_fragments(world)
+    world.bind("demo", "architecture", 2)
+    proposal = architecture_links(ids)
+    proposal["relations"][0]["source"] = "flow"  # CONCERNS_SERVER from a flow
+    proposal["relations"][1]["target"] = "flow"  # SAME_SERVER_AS to a flow
+    message = await world.error("facts_propose", project="demo", **proposal)
+    assert "relations[0].source:" in message
+    assert "(allowed: decision, issue)" in message
+    assert "relations[1].target:" in message
+    assert "(allowed: server)" in message
+    assert table(world, "SELECT COUNT(*) FROM relation") == [(0,)]
+    assert table(world, "SELECT COUNT(*) FROM entity") == [(0,)]
 
 
 async def test_facts_propose_without_profile_on_an_unbound_project(world: McpWorld) -> None:

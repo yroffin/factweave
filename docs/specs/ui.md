@@ -144,14 +144,23 @@ Rules from ADR 0011.
   a stage or its elapsed time), in every open page.
 
 ### Upload
-- An upload control `Add a document`; the upload starts as soon as a file is chosen.
-- A refused upload shows its message under the control (see documents.md):
-  `Document <file name> already exists`, `File larger than <n> MB`,
-  `Invalid file name: '<file name>'`. The browser also
-  refuses a file larger than `MAX_UPLOAD_MB` before sending it, with the same message.
-- An accepted file appears at once as `importing`; the import runs in the background
+- Under the title `Import documents`, an upload control `Add documents` that takes
+  several files at once, from the file picker (multi-selection) or by dropping them on
+  it. The upload starts as soon as files are chosen.
+- The browser sends each file on its own request; `core` uploads them one by one, in
+  the order they reach it (see documents.md, Upload), so a batch adds its rows in that
+  order. Files are independent: a refused file does not stop the others.
+- Each refused file shows one line under the control, naming the file:
+  `Document <file name> already exists` (also for the second of two files with the
+  same name, or a file picked twice), `Invalid file name: <file name>`,
+  `<file name>: File larger than <n> MB`. The browser refuses a file larger than
+  `MAX_UPLOAD_MB` before sending it, with the same line; the other files are sent.
+- A new pick clears the lines of the previous one.
+- The control is cleared once every file of the batch has been sent.
+- An accepted file appears at once as `importing`; its import runs in the background
   and never blocks the UI: other pages stay usable, and leaving the page does not stop
-  the import.
+  the import. The imports of a batch run concurrently, each with its own stage and
+  time limit (see documents.md, Progress and Time limit).
 
 ## Document page (`/projects/<name>/documents/<id>`)
 - A link `← <project>` back to the project page.

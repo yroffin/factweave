@@ -1,5 +1,6 @@
 """Project page: documents of a project, upload, deletion (spec: docs/specs/ui.md)."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from functools import partial
@@ -50,6 +51,38 @@ class _Row:
 
 
 _DocumentsSnapshot = tuple[_Row, ...]
+
+_DUPLICATE = "duplicate"
+"""Quasar's reason for a file picked twice in the same queue."""
+
+_REJECTED_JS = """(entries) => {
+  window.__factweaveRejected = true;
+  queueMicrotask(() => { window.__factweaveRejected = false; });
+  emit(entries.map((entry) => ({name: entry.file.name, reason: entry.failedPropValidation})));
+}"""
+"""Sends the name and reason of each file the browser refused. The flag tells the
+`added` event that follows in the same pick (synchronously) not to clear them."""
+
+_ADDED_JS = "() => emit(window.__factweaveRejected === true)"
+
+
+@dataclass(frozen=True)
+class _RejectedFile:
+    """A file the browser refused before sending it."""
+
+    name: str
+    reason: str
+
+
+def _rejected_files(args: object) -> list[_RejectedFile]:
+    """The files of a `rejected` event, as sent by _REJECTED_JS."""
+    if not isinstance(args, list):
+        return []
+    return [
+        _RejectedFile(str(entry.get("name", "")), str(entry.get("reason", "")))
+        for entry in args
+        if isinstance(entry, dict)
+    ]
 
 
 @dataclass(frozen=True)
@@ -177,42 +210,78 @@ class ProjectPage:
             )
             with card("w-full p-5 gap-3"):
                 ui.label(t("project.upload_title")).classes("text-sm font-semibold text-slate-700")
-                error_label = ui.label().classes("text-sm text-negative").mark("upload-error")
+                upload_order = asyncio.Lock()
+                refusals = ui.column().classes("w-full gap-1").mark("upload-errors")
+
+                def show_refusal(text: str) -> None:
+                    with refusals:
+                        ui.label(text).classes("text-sm text-negative").mark("upload-error")
+
+                def too_large(file_name: str) -> str:
+                    return t(
+                        "project.upload_refused",
+                        file_name=file_name,
+                        error=error_text(FileTooLargeError(self._max_upload_mb)),
+                    )
 
                 async def on_upload(event: events.UploadEventArguments) -> None:
-                    error_label.text = ""
-                    content = await event.file.read()
-                    try:
-                        document = await run.io_bound(
-                            self._upload_document.execute, project, event.file.name, content
-                        )
-                    except (
-                        DocumentAlreadyExistsError,
-                        FileTooLargeError,
-                        InvalidDocumentNameError,
-                        ProjectNotFoundError,
-                    ) as error:
-                        error_label.text = error_text(error)
+                    # One call per file: the browser sends each file of a batch on its own.
+                    # The lock keeps the files in the order they reached core.
+                    async with upload_order:
+                        content = await event.file.read()
+                        try:
+                            document = await run.io_bound(
+                                self._upload_document.execute, project, event.file.name, content
+                            )
+                        except FileTooLargeError:
+                            document = None
+                            refusal = too_large(event.file.name)
+                        except (
+                            DocumentAlreadyExistsError,
+                            InvalidDocumentNameError,
+                            ProjectNotFoundError,
+                        ) as error:
+                            document = None
+                            refusal = error_text(error)
+                    if document is None:
+                        show_refusal(refusal)
                         return
-                    finally:
-                        upload.reset()
                     start_import(document)
 
-                def on_rejected() -> None:
-                    error_label.text = error_text(FileTooLargeError(self._max_upload_mb))
+                def on_rejected(event: events.GenericEventArguments) -> None:
+                    # The browser refused files of a new pick before sending any of them.
+                    refusals.clear()
+                    for rejected in _rejected_files(event.args):
+                        if rejected.reason == _DUPLICATE:
+                            # Not a DocumentFileName: any name the browser sends must show.
+                            show_refusal(
+                                t("errors.DocumentAlreadyExistsError", file_name=rejected.name)
+                            )
+                        else:  # max-file-size: the only other limit the control sets
+                            show_refusal(too_large(rejected.name))
+
+                def on_added(event: events.GenericEventArguments) -> None:
+                    # A new pick: its refusals, if any, were just shown by on_rejected.
+                    if event.args is not True:
+                        refusals.clear()
 
                 upload = (
                     ui.upload(
                         label=t("project.upload_label"),
+                        multiple=True,
                         auto_upload=True,
                         max_file_size=self._max_upload_mb * 1024 * 1024,
                         on_upload=on_upload,
-                        on_rejected=on_rejected,
                     )
+                    .on("rejected", on_rejected, js_handler=_REJECTED_JS)
+                    .on("added", on_added, js_handler=_ADDED_JS)
                     .props("flat bordered")
                     .classes("w-full")
                     .mark("upload")
                 )
+                # Cleared once the whole batch is sent; never after one file, which would
+                # abort the others.
+                upload.on("finish", upload.reset, args=[])
             ui.timer(REFRESH_SECONDS, refresh_if_changed)
 
     def _rows(self, project: ProjectName) -> _DocumentsSnapshot:

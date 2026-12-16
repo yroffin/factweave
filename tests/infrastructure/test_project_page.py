@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -17,7 +18,7 @@ from factweave.domain.documents import (
     DocumentFileName,
 )
 from factweave.domain.projects import ProjectName
-from factweave.infrastructure.web.i18n import t
+from factweave.infrastructure.web.i18n import TRANSLATOR, Language, t
 
 pytestmark = pytest.mark.anyio
 
@@ -138,9 +139,192 @@ async def test_file_larger_than_the_limit_is_refused(make_ui: MakeUi) -> None:
         await user.open("/projects/demo")
         await upload(user, "big.pdf", b"x" * (1024 * 1024 + 1))
         await wait_for(user, "File larger than 1 MB", marker="upload-error")
+        assert labels(user, "upload-error") == ["big.pdf: File larger than 1 MB"]
         await user.should_see(t("project.empty"))
     assert list((world.root / "demo" / "files").iterdir()) == []
     assert not (world.root / "demo" / "db.sqlite").exists()
+
+
+# Change 0011: several documents per pick or drop.
+
+
+def upload_element(user: User) -> ui.upload:
+    element = next(iter(user.find(kind=ui.upload).elements))
+    assert isinstance(element, ui.upload)
+    return element
+
+
+async def upload_batch(user: User, *files: tuple[str, bytes]) -> None:
+    """Every file of a pick, one request each, as the browser sends them."""
+    await upload_element(user).handle_uploads(
+        [SmallFileUpload(name, "application/pdf", content) for name, content in files]
+    )
+
+
+def pick(user: User, *, rejected: list[tuple[str, str]] | None = None) -> None:
+    """The browser events of a new pick: refused files first, then the accepted ones."""
+    if rejected:
+        user.find(kind=ui.upload).trigger(
+            "rejected", [{"name": name, "reason": reason} for name, reason in rejected]
+        )
+    user.find(kind=ui.upload).trigger("added", bool(rejected))
+
+
+def document_names(world: UiWorld) -> list[str]:
+    with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
+        return [name for (name,) in db.execute("SELECT file_name FROM document ORDER BY id")]
+
+
+def shown(user: User, marker: str) -> list[str]:
+    """The labels with `marker`, none when there is no such label."""
+    try:
+        return labels(user, marker)
+    except AssertionError:  # user.find asserts at least one element
+        return []
+
+
+async def wait_for_count(user: User, marker: str, count: int) -> None:
+    for _ in range(50):
+        if len(shown(user, marker)) == count:
+            return
+        await asyncio.sleep(0.1)
+    assert len(shown(user, marker)) == count
+
+
+async def test_upload_control_takes_several_files(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        assert upload_element(user).props["multiple"] is True
+
+
+async def test_a_batch_of_valid_files_is_imported_in_order(make_ui: MakeUi) -> None:
+    converter = FakeConverter()
+    converter.gate.clear()
+    world = make_ui(converter)
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        pick(user)
+        await upload_batch(user, ("rc.pdf", b"1"), ("cctp.pdf", b"2"), ("ccap.pdf", b"3"))
+        await wait_for_count(user, "status-importing", 3)
+        assert document_names(world) == ["rc.pdf", "cctp.pdf", "ccap.pdf"]
+        converter.gate.set()
+        await wait_for_count(user, "status-imported", 3)
+        assert shown(user, "upload-error") == []
+
+
+async def test_a_refused_file_does_not_stop_the_batch(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "rc.pdf", b"first")
+        await wait_for(user, "imported", marker="status-imported")
+        pick(user)
+        await upload_batch(user, ("cctp.pdf", b"1"), ("rc.pdf", b"2"), ("ccap.pdf", b"3"))
+        await wait_for_count(user, "status-imported", 3)
+        assert shown(user, "upload-error") == ["Document rc.pdf already exists"]
+    assert document_names(world) == ["rc.pdf", "cctp.pdf", "ccap.pdf"]
+    assert (world.root / "demo" / "files" / "rc.pdf").read_bytes() == b"first"
+
+
+async def test_each_refused_file_has_its_own_error_line(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await upload(user, "rc.pdf", b"first")
+        await wait_for(user, "imported", marker="status-imported")
+        pick(user)
+        await upload_batch(user, ("rc.pdf", b"2"), ("..", b"3"), ("cctp.pdf", b"4"))
+        await wait_for_count(user, "status-imported", 2)
+        await wait_for_count(user, "upload-error", 2)
+        assert shown(user, "upload-error") == [
+            "Document rc.pdf already exists",
+            "Invalid file name: ..",  # the UI catalogue drops the quotes
+        ]
+
+
+async def test_two_files_of_the_same_name_in_a_batch(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        pick(user)
+        await upload_batch(user, ("rc.pdf", b"first"), ("rc.pdf", b"second"))
+        await wait_for_count(user, "upload-error", 1)
+        await wait_for_count(user, "status-imported", 1)
+        assert shown(user, "upload-error") == ["Document rc.pdf already exists"]
+    assert document_names(world) == ["rc.pdf"]
+    assert (world.root / "demo" / "files" / "rc.pdf").read_bytes() == b"first"
+
+
+async def test_a_file_the_browser_refuses_leaves_the_others(make_ui: MakeUi) -> None:
+    world = make_ui(max_upload_mb=1)
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        pick(user, rejected=[("big.pdf", "max-file-size")])
+        await upload_batch(user, ("rc.pdf", b"1"), ("cctp.pdf", b"2"))
+        await wait_for_count(user, "status-imported", 2)
+        assert shown(user, "upload-error") == ["big.pdf: File larger than 1 MB"]
+    assert document_names(world) == ["rc.pdf", "cctp.pdf"]
+
+
+async def test_a_file_picked_twice_is_refused_by_name(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        pick(user, rejected=[("rc.pdf", "duplicate")])
+        assert shown(user, "upload-error") == ["Document rc.pdf already exists"]
+
+
+async def test_a_new_pick_clears_the_previous_errors(make_ui: MakeUi) -> None:
+    world = make_ui(max_upload_mb=1)
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        pick(user, rejected=[("big.pdf", "max-file-size"), ("huge.pdf", "max-file-size")])
+        assert len(shown(user, "upload-error")) == 2
+        pick(user, rejected=[("other.pdf", "max-file-size")])  # refused files only
+        assert shown(user, "upload-error") == ["other.pdf: File larger than 1 MB"]
+        pick(user)  # accepted files only
+        assert shown(user, "upload-error") == []
+        await upload_batch(user, ("rc.pdf", b"1"))
+        await wait_for(user, "imported", marker="status-imported")
+        assert shown(user, "upload-error") == []
+
+
+async def test_the_control_is_cleared_when_the_batch_finishes(
+    make_ui: MakeUi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        element = upload_element(user)
+        resets: list[str] = []
+        monkeypatch.setattr(element, "run_method", lambda name, *_: resets.append(name))
+        pick(user)
+        await upload_batch(user, ("rc.pdf", b"1"), ("cctp.pdf", b"2"))
+        await wait_for_count(user, "status-imported", 2)
+        assert resets == []  # never after one file: it would abort the others
+        user.find(kind=ui.upload).trigger("finish")
+        assert resets == ["reset"]
+
+
+async def test_upload_texts_in_english_and_french(make_ui: MakeUi) -> None:
+    world = make_ui()
+    demo_project(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await user.should_see("Import documents")
+        assert upload_element(user).props["label"] == "Add documents"
+    assert TRANSLATOR.entry(Language.FR, "project.upload_title") == "Importer des documents"
+    assert TRANSLATOR.entry(Language.FR, "project.upload_label") == "Ajouter des documents"
 
 
 def reimport_buttons(user: User) -> int:

@@ -6,7 +6,7 @@ import pytest
 from conftest import UiWorld
 from nicegui import ui
 from nicegui.testing import user_simulation
-from test_facts_page import DEMO, count, fact_ids, open_facts, seed, texts, until
+from test_facts_page import DEMO, count, fact_ids, open_facts, seed, tab_text, texts, until
 
 from factweave.domain.checks import AlertFilter
 from factweave.infrastructure.web.alerts_page import counts_text
@@ -35,22 +35,24 @@ async def test_unknown_project(make_ui: MakeUi) -> None:
         await user.should_see("Project missing not found", marker="not-found")
 
 
-async def test_run_checks_on_the_facts_page_shows_a_badge(make_ui: MakeUi) -> None:
+async def test_run_checks_updates_the_alerts_tab_and_the_review_badges(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     cons = vigy.entities["cons"]
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
         assert count(user, f"alert-badge entity-{cons}") == 0
+        assert count(user, "run-checks") == 0  # on the overview and the Alerts tab only
+        await user.open("/projects/demo/alerts")
+        assert tab_text(user, "alerts") == "Alerts"
         user.find(marker="run-checks").click()
         await user.should_see("Checks run: 0 errors, 1 warning, 0 info")
-        await until(lambda: count(user, f"alert-badge entity-{cons}") == 1, user)
+        await until(lambda: tab_text(user, "alerts") == "Alerts (1)", user)
+        await open_facts(user)
         [badge] = user.find(marker=f"alert-badge entity-{cons}").elements
         assert isinstance(badge, ui.badge)
         assert badge.text == "1 alert"
         assert count(user, "alert-badge") == 1
-        user.find(marker="alerts-link").click()
-        await user.should_see("Alerts of demo")
 
 
 async def test_alerts_grouped_by_severity_with_sources_and_facts_link(make_ui: MakeUi) -> None:
@@ -79,7 +81,7 @@ async def test_alerts_grouped_by_severity_with_sources_and_facts_link(make_ui: M
         assert texts(user, "source-document") == ["cctp.pdf"]
         assert texts(user, "source-pages") == ["p. 2"]
         user.find(marker="alert-facts").click()
-        await user.should_see("Facts of demo")
+        await user.should_see(marker="review-title")
         assert texts(user, "entity-filter") == [f"Entities {cons}"]
         assert texts(user, "entity-label") == ["Vigy"]
         user.find(marker="clear-entity-filter").click()

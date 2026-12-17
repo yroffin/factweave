@@ -21,6 +21,7 @@ from factweave.domain.documents import (
     FragmentFilter,
     FragmentLocation,
     FragmentQuery,
+    FragmentSource,
     ImportDurations,
     SearchHit,
     SearchPage,
@@ -561,6 +562,22 @@ class SqliteDocumentStore:
                 list(fragment_ids),
             ).fetchall()
         return [_stored_fragment(row) for row in rows]
+
+    def fragment_sources(
+        self, project: ProjectName, fragment_ids: Sequence[int]
+    ) -> builtins.list[FragmentSource]:
+        if not self._path(project).exists() or not fragment_ids:
+            return []
+        with self._connect(project) as connection:
+            rows = connection.execute(
+                f"""
+                SELECT f.id, d.id, d.file_name, f.pages
+                FROM fragment f JOIN document d ON d.id = f.document_id
+                WHERE f.id IN ({", ".join("?" * len(fragment_ids))})
+                """,
+                list(fragment_ids),
+            ).fetchall()
+        return [FragmentSource(row[0], row[1], row[2], tuple(json.loads(row[3]))) for row in rows]
 
     def complete(
         self,

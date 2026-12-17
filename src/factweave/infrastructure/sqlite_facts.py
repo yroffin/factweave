@@ -22,6 +22,8 @@ from factweave.domain.facts import (
     ProposalResult,
     Relation,
     Review,
+    ReviewCounts,
+    ReviewProgress,
     Run,
     RunInfo,
     StatusChange,
@@ -478,6 +480,25 @@ class SqliteFactStore:
             Run(row[0], RunInfo(datetime.fromisoformat(row[1]), row[2], row[3], row[4]))
             for row in rows
         ]
+
+    def review_progress(self, project: ProjectName) -> ReviewProgress:
+        if not self._path(project).exists():
+            return ReviewProgress()
+        with connect(self._path(project)) as connection:
+            facts = connection.execute("SELECT status, COUNT(*) FROM fact GROUP BY status")
+            fact_counts = _review_counts(facts.fetchall())
+            relations = connection.execute("SELECT status, COUNT(*) FROM relation GROUP BY status")
+            relation_counts = _review_counts(relations.fetchall())
+        return ReviewProgress(fact_counts, relation_counts)
+
+
+def _review_counts(rows: list[tuple[Any, ...]]) -> ReviewCounts:
+    by_status = {FactStatus(row[0]): int(row[1]) for row in rows}
+    return ReviewCounts(
+        by_status.get(FactStatus.PROPOSED, 0),
+        by_status.get(FactStatus.VALIDATED, 0),
+        by_status.get(FactStatus.REJECTED, 0),
+    )
 
 
 def _entity(row: tuple[Any, ...]) -> Entity:

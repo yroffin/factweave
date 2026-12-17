@@ -295,7 +295,9 @@ class GraphViewFilter:
     only entities an alert flags or with a conflicting attribute. `sources`: also the
     fragments cited by the entities shown, and their documents. `center` and `depth`:
     only the nodes at most `depth` edges away from that node key, among the others
-    kept. `only_keys`: exactly these nodes (a query result), other filters ignored."""
+    kept. `around_type`: only the entities of that type and the nodes at most `depth`
+    edges away from one of them, among the others kept (ignored when `center` is set).
+    `only_keys`: exactly these nodes (a query result), other filters ignored."""
 
     kinds: frozenset[str] = frozenset()
     statuses: frozenset[str] = frozenset()
@@ -303,6 +305,7 @@ class GraphViewFilter:
     sources: bool = False
     center: str | None = None
     depth: int = 1
+    around_type: str | None = None
     only_keys: frozenset[str] | None = None
 
 
@@ -317,14 +320,17 @@ class GraphView:
     """How many nodes matched, when above MAX_VIEW_NODES: nothing is drawn then."""
 
 
-def _neighbourhood(keys: Set[str], edges: Sequence[GraphEdge], center: str, depth: int) -> set[str]:
+def _neighbourhood(
+    keys: Set[str], edges: Sequence[GraphEdge], centers: Set[str], depth: int
+) -> set[str]:
+    """The centers and the keys at most `depth` edges away from one of them."""
     adjacent: dict[str, set[str]] = {}
     for edge in edges:
         if edge.source in keys and edge.target in keys:
             adjacent.setdefault(edge.source, set()).add(edge.target)
             adjacent.setdefault(edge.target, set()).add(edge.source)
-    reached = {center}
-    queue = deque([(center, 0)])
+    reached = set(centers)
+    queue = deque((center, 0) for center in sorted(centers))
     while queue:
         key, distance = queue.popleft()
         if distance == depth:
@@ -367,7 +373,10 @@ def select_view(
             keys |= fragments | documents
         if view_filter.center is not None and view_filter.center in by_key:
             keys.add(view_filter.center)
-            keys = _neighbourhood(keys, snapshot.edges, view_filter.center, view_filter.depth)
+            keys = _neighbourhood(keys, snapshot.edges, {view_filter.center}, view_filter.depth)
+        elif view_filter.around_type is not None:
+            centers = {k for k in keys if by_key[k].entity_type == view_filter.around_type}
+            keys = _neighbourhood(keys, snapshot.edges, centers, view_filter.depth)
     types = tuple(sorted({t for node in by_key.values() if (t := node.entity_type) is not None}))
     if len(keys) > max_nodes:
         return GraphView(snapshot.info, [], [], types, too_many=len(keys))

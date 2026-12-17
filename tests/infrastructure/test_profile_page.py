@@ -54,6 +54,7 @@ async def test_a_project_without_profile_chooses_it_on_its_page(make_ui: MakeUi)
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/old")
         await user.should_see(t("profile.none"), marker="project-profile-none")
+        user.find(marker="project-settings").click()
         assert profile_select(user).enabled
         profile_select(user).value = "architecture"
         await user.should_see("Profile architecture chosen")
@@ -67,6 +68,7 @@ async def test_a_project_without_entity_may_change_its_profile(make_ui: MakeUi) 
     world.facts.bind_profile(ODYSSEE, ProfileBinding("tender", 4))
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/odyssee")
+        user.find(marker="project-settings").click()
         assert profile_select(user).value == "tender"
         assert profile_select(user).enabled
         profile_select(user).value = "architecture"
@@ -80,9 +82,10 @@ async def test_a_project_with_entities_cannot_change_its_profile(make_ui: MakeUi
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo")
         await user.should_see("tender v4", marker="project-profile")
+        user.find(marker="project-settings").click()
         assert not profile_select(user).enabled
         await user.should_see(
-            "Project demo has 6 entities: its profile cannot change", marker="profile-locked"
+            "The profile cannot change once facts are stored.", marker="profile-locked"
         )
     assert world.facts.bound_profile(DEMO) == ProfileBinding("tender", 4)
 
@@ -108,7 +111,9 @@ async def test_a_write_binds_a_v1_project_to_v2(make_ui: MakeUi) -> None:
         await user.should_see("architecture v2", marker="project-profile")
 
 
-@pytest.mark.parametrize("page", ["", "/facts", "/alerts", "/graph", "/documents/{document}"])
+@pytest.mark.parametrize(
+    "page", ["", "/documents", "/facts", "/alerts", "/graph", "/documents/{document}"]
+)
 async def test_every_project_page_shows_the_profile(make_ui: MakeUi, page: str) -> None:
     world = make_ui()
     vigy = seed(world)

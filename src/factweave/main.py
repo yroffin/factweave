@@ -30,12 +30,14 @@ from factweave.application.projects import (
     ListProjectSummaries,
     PurgeDeletedProjects,
     ReadProjectProfile,
+    ReadProjectStatus,
 )
 from factweave.application.reading import (
     GetFragments,
     LocateFragment,
     OutlineDocument,
     ReadFragments,
+    ReadFragmentSources,
     SearchFragments,
 )
 from factweave.application.review import (
@@ -57,11 +59,13 @@ from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.infrastructure.web.alerts_page import AlertsPage, AlertsPageUseCases
 from factweave.infrastructure.web.app import Shell, create_app
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
+from factweave.infrastructure.web.documents_page import DocumentsPage, DocumentsPageUseCases
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.graph_page import GraphPage, GraphPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
+from factweave.infrastructure.web.overview_page import OverviewPage, OverviewPageUseCases
 from factweave.infrastructure.web.profile_page import ProfilePage
-from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
+from factweave.infrastructure.web.project_header import ProjectHeader, ProjectHeaderUseCases
 from factweave.infrastructure.web.tools_page import ToolsPage
 from factweave.infrastructure.word_normalization import WordNormalizingConverter
 from factweave.infrastructure.yaml_profiles import YamlProfileRepository
@@ -81,12 +85,38 @@ def build_app() -> FastAPI:
 
     locks = ProjectLocks()  # one per core: uploads, re-imports and deletions take it
     read_project_profile = ReadProjectProfile(facts)
-    home_page = HomePage(
-        ListProjects(projects), CreateProject(projects, profiles, facts), ListProfiles(profiles)
-    )
+    checks = SqliteCheckRunner(settings.projects_dir)
+    alerts = SqliteAlertStore(settings.projects_dir)
+    run_checks = RunChecks(profiles, facts, checks, alerts, SystemClock(), locks)
+    list_alerts = ListAlerts(alerts)
+    read_project_status = ReadProjectStatus(store, facts, alerts)
     graphs = GrafeoGraphStore(settings.projects_dir, profiles, SystemClock())  # ADR 0010
-    project_page = ProjectPage(
-        ProjectPageUseCases(
+    home_page = HomePage(
+        ListProjects(projects),
+        CreateProject(projects, profiles, facts),
+        ListProfiles(profiles),
+        read_project_status,
+        read_project_profile,
+    )
+    header = ProjectHeader(
+        ProjectHeaderUseCases(
+            read_project_status=read_project_status,
+            read_project_profile=read_project_profile,
+            choose_profile=ChooseProfile(profiles, facts, locks),
+            list_profiles=ListProfiles(profiles),
+            delete_project=DeleteProject(projects, store, locks, graphs),
+        )
+    )
+    overview_page = OverviewPage(
+        OverviewPageUseCases(
+            open_project=OpenProject(projects),
+            read_project_status=read_project_status,
+            run_checks=run_checks,
+        ),
+        header,
+    )
+    documents_page = DocumentsPage(
+        DocumentsPageUseCases(
             open_project=OpenProject(projects),
             list_documents=ListDocuments(store),
             upload_document=UploadDocument(
@@ -95,12 +125,9 @@ def build_app() -> FastAPI:
             import_document=ImportDocument(store, files, converter, board),
             reimport_document=ReimportDocument(store, locks),
             delete_document=DeleteDocument(store, files, locks),
-            delete_project=DeleteProject(projects, store, locks, graphs),
             import_progress=board,
-            read_project_profile=read_project_profile,
-            choose_profile=ChooseProfile(profiles, facts, locks),
-            list_profiles=ListProfiles(profiles),
         ),
+        header,
         settings.max_upload_mb,
     )
     document_page = DocumentPage(
@@ -112,13 +139,9 @@ def build_app() -> FastAPI:
             read_docling_json=ReadDoclingJson(store),
             read_docling_items=ReadDoclingItems(store),
             locate_fragment=LocateFragment(store),
-            read_project_profile=read_project_profile,
-        )
+        ),
+        header,
     )
-    checks = SqliteCheckRunner(settings.projects_dir)
-    alerts = SqliteAlertStore(settings.projects_dir)
-    run_checks = RunChecks(profiles, facts, checks, alerts, SystemClock(), locks)
-    list_alerts = ListAlerts(alerts)
     facts_page = FactsPage(
         FactsPageUseCases(
             open_project=OpenProject(projects),
@@ -129,11 +152,13 @@ def build_app() -> FastAPI:
             review_entity=ReviewEntity(facts, SystemClock(), locks),
             review_relation=ReviewRelation(facts, SystemClock(), locks),
             get_fragments=GetFragments(store),
+            read_fragment_sources=ReadFragmentSources(store),
             list_documents=ListDocuments(store),
             run_checks=run_checks,
             list_alerts=list_alerts,
-            read_project_profile=read_project_profile,
-        )
+            read_project_status=read_project_status,
+        ),
+        header,
     )
     alerts_page = AlertsPage(
         AlertsPageUseCases(
@@ -142,8 +167,8 @@ def build_app() -> FastAPI:
             list_alerts=list_alerts,
             dismiss_alert=DismissAlert(alerts, SystemClock(), locks),
             get_fragments=GetFragments(store),
-            read_project_profile=read_project_profile,
-        )
+        ),
+        header,
     )
     mcp = create_mcp_server(
         McpUseCases(
@@ -171,8 +196,8 @@ def build_app() -> FastAPI:
             query_graph=QueryGraph(graphs),
             list_facts=ListFacts(facts, profiles),
             get_fragments=GetFragments(store),
-            read_project_profile=read_project_profile,
-        )
+        ),
+        header,
     )
     tools_page = ToolsPage(mcp)
     profile_page = ProfilePage(ReadProfileDetails(profiles, checks))
@@ -185,7 +210,8 @@ def build_app() -> FastAPI:
     return create_app(
         Shell(
             home_page,
-            project_page,
+            overview_page,
+            documents_page,
             document_page,
             facts_page,
             alerts_page,

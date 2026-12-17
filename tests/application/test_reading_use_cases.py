@@ -11,6 +11,7 @@ from factweave.application.reading import (
     OutlineDocument,
     OutlineEntry,
     ReadFragments,
+    ReadFragmentSources,
     SearchFragments,
 )
 from factweave.domain.documents import (
@@ -19,6 +20,7 @@ from factweave.domain.documents import (
     Fragment,
     FragmentFilter,
     FragmentNotFoundError,
+    FragmentSource,
 )
 from factweave.domain.projects import ProjectName
 
@@ -252,3 +254,16 @@ def test_get_keeps_the_text_cap_and_tells_the_ids_left_out() -> None:
     [long] = get.execute(DEMO, [4, 3]).fragments
     assert long.truncated and len(long.text) == MAX_TEXT_PER_READ
     assert get.execute(DEMO, [4, 3]).remaining_ids == [3]
+
+
+def test_fragment_sources_of_cited_fragments() -> None:
+    store = InMemoryDocumentStore()
+    document_id = imported(store, [fragment(0, (), (2, 3)), fragment(1, (), ())])
+    ids = [s.id for s in store.fragments(DEMO, document_id, ALL, 0, 20)]
+    read = ReadFragmentSources(store)
+    sources = sorted(read.execute(DEMO, [ids[1], ids[0], ids[1]]), key=lambda s: s.fragment_id)
+    assert sources == [
+        FragmentSource(ids[0], document_id, "rc.pdf", (2, 3)),
+        FragmentSource(ids[1], document_id, "rc.pdf", ()),
+    ]
+    assert read.execute(DEMO, []) == []

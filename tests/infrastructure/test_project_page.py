@@ -46,14 +46,18 @@ def labels(user: User, marker: str) -> list[str]:
     return [e.text for e in elements if isinstance(e, ui.label)]
 
 
-async def test_project_link_opens_the_project_page(make_ui: MakeUi) -> None:
+async def test_project_link_opens_the_overview_then_the_documents_tab(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/")
         user.find(marker="project").click()
+        await user.should_see("Import the documents")
+        await user.should_not_see(marker="document-list")  # not on the overview
+        user.find(marker="tab-documents").click()
         await user.should_see(t("project.empty"))
-        await user.should_see("demo")
+        await user.should_see(marker="upload")
+        assert user.back_history[-1] == "/projects/demo/documents"
 
 
 async def test_unknown_project(make_ui: MakeUi) -> None:
@@ -68,14 +72,14 @@ async def test_upload_imports_the_document(make_ui: MakeUi) -> None:
     world = make_ui(converter)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF-1.7")
         await wait_for(user, "importing", marker="status-importing")
         assert (world.root / "demo" / "files" / "sample.pdf").read_bytes() == b"%PDF-1.7"
 
         converter.gate.set()
         await wait_for(user, "imported", marker="status-imported")
-        await user.should_see("2 fragments", marker="fragment-count")
+        await user.should_see("2 passages", marker="fragment-count")
 
     with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
         rows = db.execute("SELECT position, text FROM fragment ORDER BY position").fetchall()
@@ -89,7 +93,7 @@ async def test_ui_stays_responsive_during_an_import(make_ui: MakeUi) -> None:
     demo_project(world)
     try:
         async with user_simulation(root=world.shell.render) as user:
-            await user.open("/projects/demo")
+            await user.open("/projects/demo/documents")
             await upload(user, "sample.pdf", b"%PDF")
             await wait_for(user, "importing", marker="status-importing")
             await user.open("/")  # the import is still blocked in its thread
@@ -103,7 +107,7 @@ async def test_conversion_failure_is_shown(make_ui: MakeUi) -> None:
     world = make_ui(FakeConverter(error=ConversionFailedError("could not load document")))
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "broken.pdf", b"nope")
         await wait_for(user, "failed", marker="status-failed")
         await user.should_see("could not load document", marker="document-error")
@@ -114,7 +118,7 @@ async def test_ingest_unavailable_is_shown(make_ui: MakeUi) -> None:
     world = make_ui(FakeConverter(error=ConverterUnavailableError()))
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF")
         await wait_for(user, "Ingest service unavailable", marker="document-error")
 
@@ -123,7 +127,7 @@ async def test_existing_file_name_is_refused(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"first")
         await wait_for(user, "imported", marker="status-imported")
         await upload(user, "sample.pdf", b"second")
@@ -136,7 +140,7 @@ async def test_file_larger_than_the_limit_is_refused(make_ui: MakeUi) -> None:
     world = make_ui(max_upload_mb=1)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "big.pdf", b"x" * (1024 * 1024 + 1))
         await wait_for(user, "File larger than 1 MB", marker="upload-error")
         assert labels(user, "upload-error") == ["big.pdf: File larger than 1 MB"]
@@ -195,7 +199,7 @@ async def test_upload_control_takes_several_files(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         assert upload_element(user).props["multiple"] is True
 
 
@@ -205,7 +209,7 @@ async def test_a_batch_of_valid_files_is_imported_in_order(make_ui: MakeUi) -> N
     world = make_ui(converter)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         pick(user)
         await upload_batch(user, ("rc.pdf", b"1"), ("cctp.pdf", b"2"), ("ccap.pdf", b"3"))
         await wait_for_count(user, "status-importing", 3)
@@ -219,7 +223,7 @@ async def test_a_refused_file_does_not_stop_the_batch(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "rc.pdf", b"first")
         await wait_for(user, "imported", marker="status-imported")
         pick(user)
@@ -234,7 +238,7 @@ async def test_each_refused_file_has_its_own_error_line(make_ui: MakeUi) -> None
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "rc.pdf", b"first")
         await wait_for(user, "imported", marker="status-imported")
         pick(user)
@@ -251,7 +255,7 @@ async def test_two_files_of_the_same_name_in_a_batch(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         pick(user)
         await upload_batch(user, ("rc.pdf", b"first"), ("rc.pdf", b"second"))
         await wait_for_count(user, "upload-error", 1)
@@ -265,7 +269,7 @@ async def test_a_file_the_browser_refuses_leaves_the_others(make_ui: MakeUi) -> 
     world = make_ui(max_upload_mb=1)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         pick(user, rejected=[("big.pdf", "max-file-size")])
         await upload_batch(user, ("rc.pdf", b"1"), ("cctp.pdf", b"2"))
         await wait_for_count(user, "status-imported", 2)
@@ -277,7 +281,7 @@ async def test_a_file_picked_twice_is_refused_by_name(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         pick(user, rejected=[("rc.pdf", "duplicate")])
         assert shown(user, "upload-error") == ["Document rc.pdf already exists"]
 
@@ -286,7 +290,7 @@ async def test_a_new_pick_clears_the_previous_errors(make_ui: MakeUi) -> None:
     world = make_ui(max_upload_mb=1)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         pick(user, rejected=[("big.pdf", "max-file-size"), ("huge.pdf", "max-file-size")])
         assert len(shown(user, "upload-error")) == 2
         pick(user, rejected=[("other.pdf", "max-file-size")])  # refused files only
@@ -304,7 +308,7 @@ async def test_the_control_is_cleared_when_the_batch_finishes(
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         element = upload_element(user)
         resets: list[str] = []
         monkeypatch.setattr(element, "run_method", lambda name, *_: resets.append(name))
@@ -320,11 +324,18 @@ async def test_upload_texts_in_english_and_french(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
-        await user.should_see("Import documents")
-        assert upload_element(user).props["label"] == "Add documents"
-    assert TRANSLATOR.entry(Language.FR, "project.upload_title") == "Importer des documents"
-    assert TRANSLATOR.entry(Language.FR, "project.upload_label") == "Ajouter des documents"
+        await user.open("/projects/demo/documents")
+        await user.should_see("Drop your files here or click to choose them", marker="drop-zone")
+        await user.should_see("Up to 100 MB per file", marker="max-size")
+        element = upload_element(user)
+        assert not element.props["label"]
+        assert element.props["multiple"] is True
+        # The header slot replaces Quasar's (file count and 0.0B / 0.00%).
+        assert "header" in element.slots
+    assert TRANSLATOR.entry(Language.FR, "documents.drop") == (
+        "Déposez vos fichiers ici ou cliquez pour les choisir"
+    )
+    assert TRANSLATOR.entry(Language.FR, "documents.max_size") == "Jusqu'à {max_mb} Mo par fichier"
 
 
 def reimport_buttons(user: User) -> int:
@@ -333,7 +344,7 @@ def reimport_buttons(user: User) -> int:
         elements = user.find(marker="reimport").elements
     except AssertionError:
         return 0
-    return len([e for e in elements if isinstance(e, ui.button)])
+    return len([e for e in elements if isinstance(e, ui.menu_item)])
 
 
 async def test_reimport_is_offered_on_imported_and_failed_documents_only(
@@ -343,7 +354,7 @@ async def test_reimport_is_offered_on_imported_and_failed_documents_only(
     world = make_ui(converter)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         converter.gate.clear()
         await upload(user, "held.pdf", b"%PDF")
         await wait_for(user, "importing", marker="status-importing")
@@ -363,9 +374,9 @@ async def test_reimport_replaces_the_fragments(make_ui: MakeUi) -> None:
     world = make_ui(converter)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF")
-        await wait_for(user, "3 fragments", marker="fragment-count")
+        await wait_for(user, "3 passages", marker="fragment-count")
         with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
             old_ids = {row[0] for row in db.execute("SELECT id FROM fragment")}
 
@@ -376,8 +387,8 @@ async def test_reimport_replaces_the_fragments(make_ui: MakeUi) -> None:
         await user.open("/")  # the UI stays responsive during a re-import
         await user.should_see("Projects")
         converter.gate.set()
-        await user.open("/projects/demo")
-        await wait_for(user, "2 fragments", marker="fragment-count")
+        await user.open("/projects/demo/documents")
+        await wait_for(user, "2 passages", marker="fragment-count")
 
     with sqlite3.connect(world.root / "demo" / "db.sqlite") as db:
         rows = db.execute("SELECT id, document_id FROM fragment").fetchall()
@@ -392,7 +403,7 @@ async def test_reimport_without_the_original_file_fails(make_ui: MakeUi) -> None
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF")
         await wait_for(user, "imported", marker="status-imported")
         (world.root / "demo" / "files" / "sample.pdf").unlink()
@@ -409,7 +420,7 @@ def delete_buttons(user: User) -> int:
         elements = user.find(marker="delete").elements
     except AssertionError:
         return 0
-    return len([e for e in elements if isinstance(e, ui.button)])
+    return len([e for e in elements if isinstance(e, ui.menu_item)])
 
 
 async def test_delete_is_offered_except_while_importing(make_ui: MakeUi) -> None:
@@ -417,7 +428,7 @@ async def test_delete_is_offered_except_while_importing(make_ui: MakeUi) -> None
     world = make_ui(converter)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         converter.gate.clear()
         await upload(user, "held.pdf", b"%PDF")
         await wait_for(user, "importing", marker="status-importing")
@@ -431,7 +442,7 @@ async def test_cancel_keeps_the_document(make_ui: MakeUi) -> None:
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF")
         await wait_for(user, "imported", marker="status-imported")
         user.find(marker="delete").click()
@@ -446,7 +457,7 @@ async def test_delete_removes_the_document_its_fragments_and_file(make_ui: MakeU
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF")
         await wait_for(user, "imported", marker="status-imported")
         user.find(marker="delete").click()
@@ -486,7 +497,7 @@ async def test_a_cited_document_is_neither_deleted_nor_reimported(make_ui: MakeU
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF")
         await wait_for(user, "imported", marker="status-imported")
         cite_first_fragment(world)
@@ -505,9 +516,10 @@ async def test_delete_project_needs_its_exact_name(make_ui: MakeUi) -> None:
     demo_project(world)
     (world.root / "other").mkdir()
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF")
         await wait_for(user, "imported", marker="status-imported")
+        user.find(marker="project-settings").click()
         user.find(marker="delete-project").click()
         await user.should_see("Delete project demo?")
         [confirm] = user.find(marker="confirm-delete").elements
@@ -520,7 +532,7 @@ async def test_delete_project_needs_its_exact_name(make_ui: MakeUi) -> None:
         await user.should_see("Project demo deleted")
         await user.should_see("Projects")
         await user.should_see("other")
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await user.should_see("Project demo not found", marker="not-found")
 
     assert sorted(p.name for p in world.root.iterdir()) == ["other"]
@@ -532,10 +544,11 @@ async def test_delete_project_with_a_document_importing_is_refused(make_ui: Make
     demo_project(world)
     try:
         async with user_simulation(root=world.shell.render) as user:
-            await user.open("/projects/demo")
+            await user.open("/projects/demo/documents")
             converter.gate.clear()
             await upload(user, "held.pdf", b"%PDF")
             await wait_for(user, "importing", marker="status-importing")
+            user.find(marker="project-settings").click()
             user.find(marker="delete-project").click()
             await user.should_see("Delete project demo?")
             user.find(marker="confirm-name").type("demo")
@@ -552,7 +565,7 @@ async def test_an_importing_row_shows_its_stage_and_elapsed_time(make_ui: MakeUi
     world = make_ui(converter)
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF-1.7")
         await wait_for(user, "sending", marker="import-stage")
         assert labels(user, "status-importing") == ["importing"]
@@ -574,7 +587,7 @@ async def test_the_stage_updates_while_the_import_runs(make_ui: MakeUi) -> None:
     converter.gate.clear()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"%PDF-1.7")
         await wait_for(user, "waiting (position 2) · 0 s", marker="import-stage")
         world.clock.advance(12)
@@ -586,7 +599,10 @@ async def test_the_stage_updates_while_the_import_runs(make_ui: MakeUi) -> None:
         world.clock.advance(1)
         converter.gate.set()
         await wait_for(user, "imported", marker="status-imported")
-        await user.should_see("2 fragments · 3 min 13 s", marker="fragment-count")
+        await user.should_see("2 passages", marker="fragment-count")
+        assert [e.text for e in user.find(marker="import-duration").elements] == [
+            "converted in 3 min 13 s"
+        ]
         await user.should_not_see(marker="import-stage")
 
 
@@ -597,7 +613,7 @@ async def test_an_importing_document_without_known_stage_shows_importing(
     demo_project(world)
     world.store.add(DEMO, DocumentFileName("other.pdf"), NOW)  # importing elsewhere
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await user.should_see("importing", marker="status-importing")
         await user.should_not_see(marker="import-stage")
 
@@ -608,6 +624,7 @@ async def test_a_document_imported_without_durations_shows_none(make_ui: MakeUi)
     document = world.store.add(DEMO, DocumentFileName("old.pdf"), NOW)
     world.store.complete(DEMO, document.id, sample_fragments(2), "{}")
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await user.should_see("imported", marker="status-imported")
-        assert labels(user, "fragment-count") == ["2 fragments"]
+        assert labels(user, "fragment-count") == ["2 passages"]
+        await user.should_not_see(marker="import-duration")

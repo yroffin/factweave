@@ -42,6 +42,8 @@ from factweave.infrastructure.web.i18n import (
     error_text,
     placeholders,
 )
+from factweave.infrastructure.web.overview_page import StepState
+from factweave.infrastructure.web.project_header import Tab
 
 pytestmark = pytest.mark.anyio
 
@@ -54,6 +56,8 @@ DYNAMIC_FAMILIES = (
     "language.",
     "progress.",
     "graph.example_",
+    "overview.state_",
+    "header.tab_",
 )
 
 
@@ -118,13 +122,13 @@ async def test_choosing_a_language_redraws_the_page_in_place(make_ui: MakeUi, fr
     seed(world)
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo/facts")
-        await user.should_see("Faits de demo")
+        await user.should_see("Relecture", marker="review-title")
         choose(user, "en")
-        await user.should_see("Facts of demo")
-        await user.should_not_see("Faits de demo")
+        await user.should_see("Review", marker="review-title")
+        await user.should_not_see("Relecture")
         assert user.back_history == ["/projects/demo/facts"]
         choose(user, "fr")
-        await user.should_see("Faits de demo")
+        await user.should_see("Relecture", marker="review-title")
 
 
 async def test_a_reload_shows_french_again(make_ui: MakeUi, french: None) -> None:
@@ -133,9 +137,9 @@ async def test_a_reload_shows_french_again(make_ui: MakeUi, french: None) -> Non
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo/facts")
         choose(user, "en")
-        await user.should_see("Facts of demo")
+        await user.should_see("Review", marker="review-title")
         await user.open("/projects/demo/facts")
-        await user.should_see("Faits de demo")
+        await user.should_see("Relecture", marker="review-title")
 
 
 async def test_two_clients_do_not_share_the_language(make_ui: MakeUi, french: None) -> None:
@@ -211,6 +215,8 @@ def test_the_dynamic_key_families_match_their_values() -> None:
     assert family("language.") == {language.value for language in Language} | {"label"}
     assert {s.value for s in ImportStage} <= family("progress.")
     assert family("graph.example_") == {str(n) for n in range(1, len(EXAMPLE_QUERIES) + 1)}
+    assert family("overview.state_") == {state.value for state in StepState}
+    assert family("header.tab_") == {tab.value for tab in Tab}
 
 
 @pytest.fixture
@@ -280,12 +286,18 @@ def test_plurals(count: int, french: str, english: str) -> None:
 async def test_statuses_and_severities_are_translated(make_ui: MakeUi, french: None) -> None:
     world = make_ui()
     vigy = seed(world)
-    fact_id = fact_ids(world, vigy.entities["cons"], "buyer")[0]
+    price = vigy.entities["price"]
+    [label] = fact_ids(world, price, "label")
+    world.review.execute(DEMO, label, ReviewDecision.VALIDATE, None)
     world.run_checks.execute(DEMO)
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo/facts")
-        await user.should_see("Faits de demo")
-        assert badge(user, f"fact-status fact-{fact_id}") == "proposé"
+        await user.should_see("Relecture", marker="review-title")
+        [show] = user.find(marker="status-filter").elements
+        assert isinstance(show, ui.select)
+        assert list(show.options.values()) == ["À relire", "Validés", "Rejetés", "Tout"]
+        show.set_value("")
+        await until(lambda: badge(user, f"entity-status entity-{price}") == "validé", user)
         await user.open("/projects/demo/alerts")
         await user.should_see("Alertes de demo")
         assert texts(user, "severity-warning") == ["avertissement (1)"]
@@ -379,7 +391,7 @@ async def test_errors_shown_in_french_in_the_pages(make_ui: MakeUi, french: None
     world = make_ui()
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         await upload(user, "sample.pdf", b"first")
         await wait_for(user, "importé", marker="status-imported")
         await upload(user, "sample.pdf", b"second")
@@ -405,6 +417,32 @@ async def test_graph_query_errors_in_french(make_ui: MakeUi, french: None) -> No
             await user.should_see(message, marker="query-error")
 
 
+# Change 0011, criterion 25: the new texts, French by default.
+
+
+async def test_the_new_pages_open_in_french(make_ui: MakeUi, french: None) -> None:
+    world = make_ui()
+    vigy = seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo")
+        await user.should_see("Importer les documents")
+        await user.should_see("Les faire analyser par votre assistant IA")
+        await user.should_see("0 sur 18 relus", marker="reviewed-count")
+        tabs = {e.text for e in user.find(marker="tab").elements if isinstance(e, ui.link)}
+        assert tabs == {"Vue d'ensemble", "Documents", "À relire (18)", "Alertes", "Graphe"}
+        await user.open("/projects/demo/documents")
+        await user.should_see("Déposez vos fichiers ici ou cliquez pour les choisir")
+        await until(lambda: texts(user, "fragment-count") == ["2 passages"] * 2, user)
+        await user.open("/projects/demo/facts")
+        await user.should_see("Relecture", marker="review-title")
+        await user.should_see("Constats", marker="type-name")
+        await user.should_see("Confirmer le constat")
+        await user.open("/projects/demo/graph")
+        await user.should_see("Cliquez sur un élément pour voir ses liens", marker="graph-hint")
+        await user.should_see("Revenir aux constats", marker="show-findings")
+        assert vigy.run_id
+
+
 # Criterion 11: what is stored stays as stored.
 
 
@@ -416,7 +454,7 @@ async def test_profile_identifiers_and_stored_texts_stay_in_english(
     [alert] = world.run_checks.execute(DEMO).page.alerts
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo/facts")
-        await user.should_see("Faits de demo")
+        await user.should_see("Relecture", marker="review-title")
         types = {
             e.text for e in user.find(marker="entity-type").elements if isinstance(e, ui.badge)
         }

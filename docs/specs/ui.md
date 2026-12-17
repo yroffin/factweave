@@ -18,13 +18,28 @@ Every page shares:
 - a header with the application name `factweave`, linking to the home page, a
   `Tools` link to `/tools` and the language combo box (see Language);
 - a content area, routed in the browser (`/`, `/projects/<name>`,
-  `/projects/<name>/documents/<id>`, `/projects/<name>/facts`, `/projects/<name>/alerts`,
-  `/projects/<name>/graph`, `/profiles/<name>` and `/tools`).
+  `/projects/<name>/documents`, `/projects/<name>/documents/<id>`,
+  `/projects/<name>/facts`, `/projects/<name>/alerts`, `/projects/<name>/graph`,
+  `/profiles/<name>` and `/tools`).
 
-Every project page (project, document, facts, alerts and graph pages) shows, at its
-top, the project's profile: `Profile` then `<profile> v<version>`, a link to the
-profile page (`/profiles/<profile>`); or `Profile No profile yet` while the project is
-bound to none.
+### Project header
+Every project page (overview, documents, document, review, alerts and graph) starts
+with the same header:
+- a breadcrumb `Projects › <project>`, each part a link (home page, project overview);
+- the project name as title, then its profile: `Profile` then `<profile> v<version>`,
+  a link to the profile page (`/profiles/<profile>`), or `Profile No profile yet`
+  while the project is bound to none;
+- the tabs `Overview` (`/projects/<name>`), `Documents` (`/projects/<name>/documents`),
+  `To review (<n>)` (`/projects/<name>/facts`), `Alerts (<n>)`
+  (`/projects/<name>/alerts`) and `Graph` (`/projects/<name>/graph`). The count of
+  `To review` is the facts and relations `proposed`, the count of `Alerts` the open
+  alerts; a count of 0 is not shown. The current tab is underlined; a document page
+  underlines `Documents`. The counts are read again when the page refreshes its own
+  data (document list, review actions, checks run), never on a timer of their own;
+- a `Project settings` button (gear) at the right of the tabs, see Project settings.
+
+An unknown project shows the breadcrumb `Projects` alone and
+`Project <name> not found`.
 
 ## Language
 Rules from ADR 0011.
@@ -57,7 +72,11 @@ Rules from ADR 0011.
     prefix.
 - Kept as stored, in both languages:
   - entity types, attributes, relation types, check ids and the graph labels
-    (`Entity`, `Document`, `Fragment`, `Alert`);
+    (`Entity`, `Document`, `Fragment`, `Alert`). Entity types, attributes, relation
+    types and issue kinds are displayed with `_` replaced by a space
+    (`service level`), the stored name in a tooltip; the Review page shows the
+    `issue` type as `Findings`. Graph legends, query results and the Tools page show
+    the stored names;
   - document texts, extracted values, `raw_text`, alert messages, review notes and
     import errors;
   - on the Tools page, the tool names, descriptions, schemas and JSON responses;
@@ -68,8 +87,11 @@ Rules from ADR 0011.
 
 ### Project list
 - Under the title `Projects`.
-- Shows the projects found in `PROJECTS_DIR`: one entry per sub-folder, sorted
-  alphabetically by name. Each entry is a link to the project page.
+- Shows the projects found in `PROJECTS_DIR`: one card per sub-folder, sorted
+  alphabetically by name. A card shows the project name, its profile
+  (`<profile> v<version>`, or `No profile yet`), `<n> document(s)`,
+  `<n> to review` (facts and relations `proposed`) and `<n> open alert(s)`; a 0 is
+  shown as such. The card links to the project overview.
 - When there is no project, shows the message `No project yet.`.
 
 ### Create a project
@@ -89,49 +111,77 @@ Rules from ADR 0011.
 - On a name that already exists, nothing is created and the field shows the error
   `Project <name> already exists`.
 
-## Project page (`/projects/<name>`)
-- A link `← Projects` back to the home page, then the project name as title, a `Facts`
-  link to `/projects/<name>/facts`, a `Graph` link to `/projects/<name>/graph`, and a
-  `Delete project` button.
-- An unknown project shows `Project <name> not found`.
+## Project settings
+- `Project settings`, in the project header, opens a dialog
+  `Settings of <project>` with a close button and two sections.
+- `Profile`: a select listing the loaded profiles like the home page, set to the
+  project's profile (empty while it has none).
+  - While the project has no entity, choosing a profile binds the project to it (see
+    projects.md, Profile of a project), shows the notification
+    `Profile <name> chosen` and redraws the section and the header.
+  - Once the project has an entity, the select is disabled and followed by
+    `The profile cannot change once facts are stored.`
+- `Danger zone`: what a deletion removes, and a `Delete project` button.
+  - It opens a dialog `Delete project <name>?` saying that its documents, fragments
+    and files are deleted for good, with a `Project name` field, `Cancel` and
+    `Delete`. `Delete` is enabled only when the field holds exactly the project name.
+  - `Cancel`, or closing the dialog, changes nothing.
+  - On `Delete` (see projects.md, Delete a project): the page goes to the home page
+    with the notification `Project <name> deleted`. A refusal (`... has a document
+    importing`, `... not found`) is shown as a notification and the page stays.
+  - Another page left open on the project shows `Project <name> not found` when it is
+    reloaded.
 
-### Profile
-- Under the title, the project's profile (see Layout) and a select `Profile` listing
-  the loaded profiles like the home page, set to the project's profile (empty while it
-  has none).
-- While the project has no entity, choosing a profile binds the project to it (see
-  projects.md, Profile of a project), shows the notification `Profile <name> chosen`
-  and redraws the section.
-- Once the project has an entity, the select is disabled and followed by the reason
-  `Project <name> has <n> entities: its profile cannot change`.
+## Overview (`/projects/<name>`)
+Four numbered steps, in order, each a card with its title, a one-line explanation,
+its state (`Done` with a green check, `In progress` or `To do`), what it counts and
+its actions. With no document (none at all), steps 2 to 4 are dimmed, read
+`Import documents first`, and their buttons are disabled.
+1. `Import the documents`: `<n> imported`, and `<n> importing` / `<n> failed` when
+   not 0. `In progress` while a document is importing, else `Done` once one is
+   imported, else `To do`. Action `Add documents` (Documents tab).
+2. `Have them analysed by your AI assistant`: factweave calls no AI, the analysis is
+   done by the AI assistant connected to factweave (ADR 0001).
+   - `Instruction to give the assistant`: a read-only box holding
+     `Analyse the factweave project <name>: follow the method of its profile, check
+     the facts already stored, and store what you extract with facts_propose.`
+     (translated, the project name inserted), with `Copy`.
+   - `Address the assistant connects to`: `<base URL of the page>/mcp`, with `Copy`.
+   - `Copy` puts the text in the clipboard and notifies `Copied`.
+   - `Done` once a run exists, else `To do`; then shows
+     `Last analysis <date time>` (the last run) and `<n> fact(s) proposed` (every
+     fact stored, whatever its status).
+3. `Review what was found`: `<reviewed> of <total> reviewed` over a progress bar,
+   counting facts and relations (reviewed: `validated` or `rejected`). `Done` when at
+   least one exists and none is `proposed`, else `To do`. Action `Start reviewing`
+   (To review tab).
+4. `Check consistency`: the open alerts, `<n> error(s) · <n> warning(s) · <n> info`,
+   or `No open alert`. No state. Actions `Run checks` (see Alerts page, Run checks;
+   the counts and the `Alerts` tab are redrawn after the run) and `See alerts`
+   (Alerts tab).
 
-### Delete project
-- `Delete project` opens a dialog `Delete project <name>?` saying that its documents,
-  fragments and files are deleted for good, with a `Project name` field, `Cancel` and
-  `Delete`. `Delete` is enabled only when the field holds exactly the project name.
-- `Cancel`, or closing the dialog, changes nothing.
-- On `Delete` (see projects.md, Delete a project): the page goes to the home page with
-  the notification `Project <name> deleted`. A refusal (`... has a document
-  importing`, `... not found`) is shown as a notification and the page stays.
-- Another page left open on the project shows `Project <name> not found` when it is
-  reloaded.
+## Documents (`/projects/<name>/documents`)
+The upload first, then the document list.
 
 ### Document list
-- One row per document, in import order: file name, status (`importing`,
-  `imported`, `failed`), `<n> fragment(s)` when imported, followed by
-  ` · <conversion duration>` when the document has durations (see documents.md,
-  Durations), the error message when failed. The file name of an `imported` document
+- Under the title `Documents`, one row per document, in import order: file name,
+  status (`importing`, `imported`, `failed`), `<n> passage(s)` (its fragments) when
+  imported, the error message when failed. When the document has durations (see
+  documents.md, Durations), the tooltip of its status reads
+  `converted in <duration>`. The file name of an `imported` document
   links to its document page.
 - After `importing`, the stage of the import when `core` knows it (see documents.md,
   Progress): `sending`, `waiting (position <n>) · <elapsed>` (`waiting · <elapsed>`
   without position), `converting · <elapsed>`, `storing`.
 - Durations are written `<s> s` under a minute, `<m> min <s> s` under an hour,
   `<h> h <m> min` beyond.
-- A `Re-import` button on each `imported` or `failed` document (see documents.md,
+- A `⋯` menu on each document that is not `importing`, holding `Re-import` and
+  `Delete`.
+- `Re-import`, on each `imported` or `failed` document (see documents.md,
   Re-import). Pressing it shows the document `importing` at once; the import runs in
   the background, like an upload. An error (document already importing, gone, or with
   cited fragments) is shown as a notification.
-- A `Delete` button on each document that is not `importing`. It opens a dialog
+- `Delete` opens a dialog
   `Delete <file name>?` saying that its fragments and converted document are deleted
   too, with `Cancel` and `Delete`. `Cancel`, or closing the dialog, changes nothing.
   On `Delete` (see documents.md, Delete), the row disappears and the notification
@@ -141,16 +191,20 @@ Rules from ADR 0011.
 - Deletions run off the NiceGUI event loop.
 - With no document, shows `No document yet.`.
 - The list refreshes by itself every second when a row changes (a status, a count,
-  a stage or its elapsed time), in every open page.
+  a stage or its elapsed time), in every open page; the tab counts are read again
+  then.
 
 ### Upload
-- Under the title `Import documents`, an upload control `Add documents` that takes
-  several files at once, from the file picker (multi-selection) or by dropping them on
-  it. The upload starts as soon as files are chosen.
+- A drop zone: a dashed box with an icon,
+  `Drop your files here or click to choose them` and `Up to <n> MB per file`
+  (`MAX_UPLOAD_MB`). It takes several files at once, dropped on it or chosen in the
+  file picker (multi-selection) a click on it opens. The upload starts as soon as
+  files are chosen. The file count and `0.0B / 0.00%` header of the raw control are
+  not shown; the files being sent are listed under the text.
 - The browser sends each file on its own request; `core` uploads them one by one, in
   the order they reach it (see documents.md, Upload), so a batch adds its rows in that
   order. Files are independent: a refused file does not stop the others.
-- Each refused file shows one line under the control, naming the file:
+- Each refused file shows one line under the drop zone, naming the file:
   `Document <file name> already exists` (also for the second of two files with the
   same name, or a file picked twice), `Invalid file name: <file name>`,
   `<file name>: File larger than <n> MB`. The browser refuses a file larger than
@@ -163,7 +217,7 @@ Rules from ADR 0011.
   time limit (see documents.md, Progress and Time limit).
 
 ## Document page (`/projects/<name>/documents/<id>`)
-- A link `← <project>` back to the project page.
+- The project header, with the `Documents` tab underlined.
 - An optional `fragment=<id>` query parameter opens the page of fragments starting at
   that fragment when it belongs to the document, with its card highlighted; `Previous`
   then steps back by 20 fragments.
@@ -216,74 +270,115 @@ Rules from ADR 0011.
   shows `No docling JSON: re-import the document`.
 - Reading the converted document never runs on the NiceGUI event loop.
 
-## Facts page (`/projects/<name>/facts`)
-Human validation of the facts proposed over MCP (ADR 0001).
-- A link `← <project>` back to the project page, then `Facts of <project>` as title,
-  an `Alerts` link to `/projects/<name>/alerts` and a `Run checks` button.
-- An unknown project shows `Project <name> not found`.
+## Review page (`/projects/<name>/facts`)
+Human validation of the facts proposed over MCP (ADR 0001); the `To review` tab.
+- The project header, then `Review` as title, a `?` button and a progress bar
+  `<reviewed> of <total> reviewed` (same counts as the Overview, step 3).
 - An optional `entities=<id>,<id>` query parameter (from an alert's `Facts involved`)
   shows only those entities, with `Entities <ids>` and a `Show all` button that drops
   this filter; the other filters combine with it.
-
-### Run checks
-- `Run checks` runs the checks of the project (checks.md) off the NiceGUI event loop,
-  the button disabled meanwhile, then notifies
-  `Checks run: <n> error(s), <n> warning(s), <n> info` (open alerts after the run) and
-  redraws the entities. A failure (`Profile <name> not found`) is a notification.
-- An entity cited by open alerts shows a badge `<n> alert` / `<n> alerts` next to its
-  run, linking to the Alerts page.
 - A banner `An MCP run wrote new facts since the page was opened.` with a `Refresh`
   button appears when a newer run is written after the page opens (polled every 5 s).
+- An entity cited by open alerts shows a badge `<n> alert` / `<n> alerts`, linking to
+  the Alerts page.
 
 ### Types and filters
-- Left column: `All types`, then each entity type present in the project in review
-  order (`issue` first, then profile order, then unknown types), with counts
-  `proposed / validated / rejected`. Clicking an entry filters by that type.
-- Combined filters: `Status` (`All statuses`, `proposed`, `validated`, `rejected`),
-  `Run` (`All runs`, or a run with its id, timestamp and client name), `Document`
-  (`All documents`, or an `imported` document), `Conflicts only`, and `Search labels
-  and values` (debounced text search ignoring case and accents).
+- Left column, `Entity types`: `All types`, then each entity type present in the
+  project in review order: `issue` first, shown as `Findings`, then profile order,
+  then unknown types. Each shows `<n> to review` (entities `proposed`), or a green
+  check when none is; its tooltip reads
+  `<type>: <n> proposed / <n> validated / <n> rejected`. Clicking an entry filters by
+  that type.
+- Filters on one line: `Show` (`To review` when the page opens, `Validated`,
+  `Rejected`, `Everything`: the status of the facts and relations kept, see
+  facts.md, Listing), `Document` (`All documents`, or an `imported` document) and
+  `Search labels and values` (debounced, ignoring case and accents).
+- A `More filters` panel, closed when the page opens, holds `Run` (`All runs`, or a
+  run with its id, timestamp and client name) and `Conflicts only`.
 - 20 entities per page in review order (see facts.md, Listing), with `Previous`,
-  `<first>–<last> of <total>` and `Next`. Shows `No fact yet.` when the project has
-  no run, or `No entity matches the filters.` when nothing matches.
+  `<first>–<last> of <total>` and `Next`.
+- With `To review`, an entity reviewed on the page stays shown, with its new
+  statuses, until the page, a filter or the type changes, or `Refresh` is pressed:
+  the list never moves under the cursor. `Next` then goes on from the first entity
+  still to review.
+- Empty states:
+  - no fact stored: `Nothing to review yet. Ask your AI assistant to analyse the
+    project.` and a link `See how in the overview`;
+  - `To review` with no other filter and nothing left: `Everything is reviewed.`
+    with `See alerts` and `Run checks` (see Alerts page, Run checks);
+  - otherwise `No entity matches the filters.`
 
-### Entity cards and actions
-- Each entity card shows its label, type badge, status badge, `run <id>`, and (when not
-  `rejected`) `Validate all` and `Reject entity`.
-- Each attribute lists its name, agreement badge (`single`, `confirmed`, `conflict`,
-  `many`), distinct values with unit (and `Choose this value` when in `conflict`), and
-  each fact row: status badge, source button `<file_name> #<fragment_id>`, raw text,
-  `run <id>`, review note if any, and `Validate` / `Reject` (when `proposed`) or
-  `Undo` (when reviewed).
-- Each relation the entity is the source of shows `<type> → <target_label>`, status
-  badge, `#<fragment_id> · run <id>`, review note if any, and `Validate` / `Reject` or
-  `Undo`.
-- Rejecting a fact, relation or entity via button opens a dialog with `Note (optional)`,
-  `Cancel` and `Reject`.
-- Actions run off the NiceGUI event loop.
+### Finding cards (entities of type `issue`)
+- Title: the `summary` value; under it the entity label, then a severity chip
+  (`error` red, `warning` amber, `info` blue, translated) and the `kind` value
+  displayed like a type name (`end of life`), its stored value in a tooltip.
+- Then each other attribute of the issue (not `summary`, `kind`, `severity`,
+  `evidence`), in profile order, under its displayed name: `recommendation` for
+  architecture, `question` for tender.
+- `Evidence`: one line per evidence fact, its text then its source (see Sources).
+- `Concerns`: the targets of the relations the issue is the source of, as chips, the
+  relation type displayed in the tooltip.
+- At the bottom, while one of its facts or relations is `proposed` and it is not
+  rejected: `Confirm the finding` (validates every `proposed` fact and relation of
+  the issue) and `Reject the finding` (rejects the entity as a whole, after the note
+  dialog). Otherwise its status and `Undo` (every reviewed fact and relation of the
+  issue back to `proposed`).
+- `Show details`, closed, opens the compact table of the issue (see Other entity
+  cards) with the actions of each value and link.
 
-### Source panel
-- Clicking a fact's source button selects the fact and opens a side panel (shared with
-  the Alerts page) showing the
-  document name, `Close`, `#<fragment_id>`, `p. <pages>`, headings, the fragment text
-  with the raw text highlighted (exact match first, else ignoring case and runs of
-  whitespace; `Raw text not found in the fragment` when missing), and `Open in the
-  document` linking to `/projects/<name>/documents/<id>?fragment=<fragment_id>`.
+### Other entity cards
+- Header: label, displayed type (stored type in the tooltip), the status chip only
+  when not `proposed`, the alerts badge, and (when not `rejected`) `Validate all` and
+  `Reject entity`.
+- Body, a compact table: one row per distinct value of an attribute, showing the
+  attribute's displayed name (first row of the attribute only), the value with its
+  unit, and the sources of every fact giving it (see Sources).
+  - A reviewed value shows a green check (`validated`) or a red cross (`rejected`)
+    whose tooltip holds the status and `Note: <note>` when there is one.
+  - Its actions, `Validate` / `Reject` (while a fact giving the value is `proposed`)
+    or `Undo`, apply to every fact giving the value; they show on hover of the row and
+    on the selected row.
+  - An attribute in conflict shows its rows with an amber left border, the label
+    `Different values`, and `Choose this value` on each value.
+- `Links`: one row per relation the entity is the source of,
+  `<relation type displayed> → <target label>` (stored type in the tooltip), its
+  source, its status icon and the same row actions.
+- Rejecting by button opens a dialog with `Note (optional)`, `Cancel` and `Reject`.
+- Actions run off the NiceGUI event loop; then the types, the progress bar and the
+  tab counts are read again.
+- Not shown outside tooltips: run ids, fragment ids and the agreement of an
+  attribute.
+
+### Sources
+- A source reads `<file name>, p. <pages>` (the file name alone when the fragment has
+  no page); its tooltip holds `run <id> · #<fragment_id>` and the raw text.
+- Clicking it opens the source panel: the document name, `Close`, `#<fragment_id>`,
+  `p. <pages>`, headings, the fragment text with the raw text highlighted (exact match
+  first, else ignoring case and runs of whitespace; `Raw text not found in the
+  fragment` when missing), and `Open in the document` linking to
+  `/projects/<name>/documents/<id>?fragment=<fragment_id>`. The panel is shared with
+  the Alerts and Graph pages.
 
 ### Keyboard
-Outside `input`, `select` and `textarea` fields:
-- `j` / `k`: move selection to the next / previous fact (crossing pages when needed);
-- `v`: validate the selected `proposed` fact;
-- `r`: reject the selected `proposed` fact without opening the note dialog.
-- Pressing `v` or `r` on a fact already reviewed notifies to undo it first.
+Outside `input`, `select` and `textarea` fields; `?` shows this help:
+- `j` / `k`: select the next / previous row (a finding card, a value row or a link
+  row; the rows inside `Show details` are left out), crossing pages when needed;
+- `v`: validate the selected row (`Confirm the finding` on a finding);
+- `r`: reject the selected row without the note dialog (with it on a finding).
+- Pressing `v` or `r` on a row with nothing left to review notifies
+  `Already reviewed: undo it first`.
 
 ## Alerts page (`/projects/<name>/alerts`)
 What the checks found (checks.md); dismissing an alert happens only here (never over
 MCP).
-- A link `← <project>` back to the project page, then `Alerts of <project>` as title,
-  a `Facts` link to the Facts page and a `Run checks` button (same behaviour as on the
-  Facts page; the list goes back to its first alerts).
+- The project header, then `Alerts of <project>` as title and a `Run checks` button.
 - An unknown project shows `Project <name> not found`.
+- Run checks: runs the checks of the project (checks.md) off the NiceGUI event loop,
+  the button disabled meanwhile, then notifies
+  `Checks run: <n> error(s), <n> warning(s), <n> info` (open alerts after the run);
+  the list goes back to its first alerts and the tab counts are read again. A failure
+  (`Profile <name> not found`) is a notification. The Overview (step 4) and the
+  `Everything is reviewed.` state of the Review page offer the same button.
 - Under the title: `<n> error(s) · <n> warning(s) · <n> info · <n> dismissed`, a
   `Show dismissed` checkbox (off when the page opens), and `Previous`,
   `<first>–<last> of <total>`, `Next` over 50 alerts at a time.
@@ -293,7 +388,7 @@ MCP).
 - Each alert shows its severity badge, its check id, a `dismissed` badge when
   dismissed, its message, `<n> of <m> facts still proposed` when some are, the
   dismissal note (`Note: <note>`) if any, one source button `<file_name> #<fragment_id>`
-  per fact opening the source panel of the Facts page (raw text highlighted), and a
+  per fact opening the source panel of the Review page (raw text highlighted), and a
   link `Facts involved` to `/projects/<name>/facts?entities=<entity ids>`.
 - `Dismiss` (open alert) opens a dialog `Dismiss alert <id>?` with `Note (optional)`,
   `Cancel` and `Dismiss`; `Cancel` or closing changes nothing. `Undo` (dismissed alert)
@@ -304,13 +399,21 @@ MCP).
 The project as a graph (graph.md), filtered, with a query box. Every graph read runs
 off the NiceGUI event loop, with a spinner next to the title: it may rebuild the graph
 first. A failed rebuild shows `Graph rebuild failed: <reason>`.
-- A link `← <project>` back to the project page, then `Graph of <project>` as title,
-  `Rebuilt <date time> · <n> nodes · <n> edges`, and `Facts` and `Alerts` links.
+- The project header, then `Graph of <project>` as title,
+  `Rebuilt <date time> · <n> nodes · <n> edges`, `Back to the findings` (when the
+  project has an `issue`) and `Show everything`.
 - An unknown project shows `Project <name> not found`.
+- When the page opens, it shows the findings: every type and `Alert` checked, and
+  among the nodes the filters keep, only the `issue` entities and the nodes one edge
+  from one of them (a selected node's neighbourhood, see Filters, replaces this
+  limit). A project with no `issue` opens on every type.
+  - `Show everything` checks every type and `Alert` and drops that limit.
+  - `Back to the findings` restores the opening view.
+  - Both keep the statuses chosen and drop the selected node's neighbourhood.
 
-### Filters (left)
-- `Entity types`: one checkbox per entity type present in the graph, then `Alert`
-  (open alerts). Only `issue` and `Alert` are checked when the page opens.
+### Filters (right of the drawing)
+- `Entity types`: one checkbox per entity type present in the graph (displayed
+  name), then `Alert` (open alerts).
 - `Status`: `proposed` and `validated`, both checked.
 - `Only with alerts or conflicts`: keeps the entities an open alert flags or with an
   attribute in conflict.
@@ -318,31 +421,36 @@ first. A failed rebuild shows `Graph rebuild failed: <reason>`.
   shown, and their documents.
 - `Around the selected node`: `whole graph` (default), `1 step`, `2 steps` or
   `3 steps`: keeps the nodes at most that many edges away from the selected node,
-  among those the other filters keep.
+  among those the other filters keep. Disabled, with the tooltip
+  `Click an element to see its links`, until a node is selected.
 - Every change redraws the view.
 
-### View (centre)
+### View (left)
+- The drawing takes the width left of the filters, at least 600 px high. Until a
+  node is selected, `Click an element to see its links` shows above it.
 - A force-directed graph (ECharts, series `graph`): one colour per entity type, and
-  for `Alert`, `Fragment` and `Document`, with a legend; nodes are captioned with
-  their label (file name for a document, check id for an alert, `#<id>` for a
-  fragment); edges are arrows whose type shows on hover. Only the edges between nodes
-  shown are drawn.
+  for `Alert`, `Fragment` and `Document`, with a legend above the drawing, on one or
+  more lines, never paginated; nodes are captioned with their label (file name for a
+  document, check id for an alert, `#<id>` for a fragment), cut at 30 characters with
+  `…`, the whole caption on hover; edges are arrows whose type shows on hover. Only
+  the edges between nodes shown are drawn.
+- Above 60 nodes, captions overlapping others are hidden; zooming in shows them.
 - With no node: `No node matches the filters.` Above 300 nodes, nothing is drawn and
   the page says `<n> nodes match: more than 300. Filter first.`
 
-### Node panel (right)
+### Node panel (right, under the filters)
 Clicking a node selects it (centre of `Around the selected node`) and opens a panel:
 its caption, kind and `Close`;
 - for an entity: its status, then each attribute with its values, each value with one
   source button `<file_name> #<fragment_id>` per fact opening the source panel (as on
-  the Facts page), and a link `Open in the Facts page` to
+  the Review page), and a link `Open in the Facts page` to
   `/projects/<name>/facts?entities=<id>`;
 - for another node: its properties; for a fragment, `Open the fragment` opens it in
   the source panel;
 - `Alerts`: `<severity> · <message>` for each open alert flagging it.
 
 ### Query box (bottom)
-- `Query (Cypher)`: a text area, `Examples` (a menu of the 5 example queries of
+- `Advanced query (Cypher)`: a panel closed when the page opens. Opened: a text area, `Examples` (a menu of the 5 example queries of
   graph.md, choosing one fills the text area) and `Run`.
 - The result shows `<n> row(s)`, `(truncated)` when cut at 100 rows, and a table of
   the columns: a node as `(:<labels>) <caption>`, an edge as

@@ -570,6 +570,41 @@ class StatusCount:
 
 
 @dataclass(frozen=True)
+class ReviewCounts:
+    """How many facts, or relations, have each status."""
+
+    proposed: int = 0
+    validated: int = 0
+    rejected: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.proposed + self.validated + self.rejected
+
+
+@dataclass(frozen=True)
+class ReviewProgress:
+    """Where the human review of a project stands: its facts and its relations."""
+
+    facts: ReviewCounts = ReviewCounts()
+    relations: ReviewCounts = ReviewCounts()
+
+    @property
+    def proposed(self) -> int:
+        """Facts and relations still to review."""
+        return self.facts.proposed + self.relations.proposed
+
+    @property
+    def total(self) -> int:
+        return self.facts.total + self.relations.total
+
+    @property
+    def reviewed(self) -> int:
+        """Facts and relations validated or rejected."""
+        return self.total - self.proposed
+
+
+@dataclass(frozen=True)
 class StatusChange:
     """A new status for one entity, fact or relation."""
 
@@ -661,4 +696,8 @@ class FactStore(Protocol):
 
     def runs(self, project: ProjectName) -> list[Run]:
         """Every run, in id order."""
+        ...
+
+    def review_progress(self, project: ProjectName) -> ReviewProgress:
+        """Facts and relations by status (all zero for a project without facts)."""
         ...

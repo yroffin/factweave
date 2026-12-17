@@ -155,3 +155,22 @@ def test_result_nodes_and_edges() -> None:
 def test_five_example_queries() -> None:
     assert len(EXAMPLE_QUERIES) == 5
     assert all(example.query.startswith("MATCH") for example in EXAMPLE_QUERIES)
+
+
+def test_around_every_entity_of_a_type() -> None:
+    every = frozenset({"consultation", "mission_element", "issue", ALERT})
+    around = GraphViewFilter(kinds=every, around_type="mission_element", depth=1)
+    assert keys(around) == ["entity:1", "entity:2", "entity:3", "alert:1"]
+    assert keys(GraphViewFilter(kinds=every, around_type="issue", depth=1)) == [
+        "entity:1",
+        "entity:4",
+    ]
+    # the centers are kept by the other filters first
+    assert keys(GraphViewFilter(kinds=frozenset({"issue"}), around_type="issue")) == ["entity:4"]
+    assert keys(GraphViewFilter(kinds=every, around_type="lot")) == []
+    # a selected node wins
+    assert keys(GraphViewFilter(kinds=every, around_type="issue", center="entity:3")) == [
+        "entity:1",
+        "entity:3",
+        "alert:1",
+    ]

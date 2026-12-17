@@ -30,12 +30,14 @@ from factweave.application.projects import (
     ListProjects,
     ListProjectSummaries,
     ReadProjectProfile,
+    ReadProjectStatus,
 )
 from factweave.application.reading import (
     GetFragments,
     LocateFragment,
     OutlineDocument,
     ReadFragments,
+    ReadFragmentSources,
     SearchFragments,
 )
 from factweave.application.review import (
@@ -55,12 +57,14 @@ from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.infrastructure.web.alerts_page import AlertsPage, AlertsPageUseCases
 from factweave.infrastructure.web.app import Shell
 from factweave.infrastructure.web.document_page import DocumentPage, DocumentPageUseCases
+from factweave.infrastructure.web.documents_page import DocumentsPage, DocumentsPageUseCases
 from factweave.infrastructure.web.facts_page import FactsPage, FactsPageUseCases
 from factweave.infrastructure.web.graph_page import GraphPage, GraphPageUseCases
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.i18n import TRANSLATOR, Language
+from factweave.infrastructure.web.overview_page import OverviewPage, OverviewPageUseCases
 from factweave.infrastructure.web.profile_page import ProfilePage
-from factweave.infrastructure.web.project_page import ProjectPage, ProjectPageUseCases
+from factweave.infrastructure.web.project_header import ProjectHeader, ProjectHeaderUseCases
 from factweave.infrastructure.web.tools_page import ToolsPage
 from factweave.infrastructure.yaml_profiles import YamlProfileRepository
 
@@ -113,13 +117,39 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
         profiles = YamlProfileRepository(profiles_dir)
         facts = SqliteFactStore(tmp_path)
         read_project_profile = ReadProjectProfile(facts)
+        alerts = SqliteAlertStore(tmp_path)
+        checks = SqliteCheckRunner(tmp_path)
+        run_checks = RunChecks(profiles, facts, checks, alerts, clock, locks)
+        list_alerts = ListAlerts(alerts)
+        read_project_status = ReadProjectStatus(store, facts, alerts)
         home = HomePage(
-            ListProjects(projects), CreateProject(projects, profiles, facts), ListProfiles(profiles)
+            ListProjects(projects),
+            CreateProject(projects, profiles, facts),
+            ListProfiles(profiles),
+            read_project_status,
+            read_project_profile,
         )
         graphs = GrafeoGraphStore(tmp_path, profiles, clock)
         board = ImportProgressBoard(clock)
-        project_page = ProjectPage(
-            ProjectPageUseCases(
+        header = ProjectHeader(
+            ProjectHeaderUseCases(
+                read_project_status=read_project_status,
+                read_project_profile=read_project_profile,
+                choose_profile=ChooseProfile(profiles, facts, locks),
+                list_profiles=ListProfiles(profiles),
+                delete_project=DeleteProject(projects, store, locks, graphs),
+            )
+        )
+        overview_page = OverviewPage(
+            OverviewPageUseCases(
+                open_project=OpenProject(projects),
+                read_project_status=read_project_status,
+                run_checks=run_checks,
+            ),
+            header,
+        )
+        documents_page = DocumentsPage(
+            DocumentsPageUseCases(
                 open_project=OpenProject(projects),
                 list_documents=ListDocuments(store),
                 upload_document=UploadDocument(
@@ -128,12 +158,9 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 import_document=ImportDocument(store, files, converter, board),
                 reimport_document=ReimportDocument(store, locks),
                 delete_document=DeleteDocument(store, files, locks),
-                delete_project=DeleteProject(projects, store, locks, graphs),
                 import_progress=board,
-                read_project_profile=read_project_profile,
-                choose_profile=ChooseProfile(profiles, facts, locks),
-                list_profiles=ListProfiles(profiles),
             ),
+            header,
             max_upload_mb,
         )
         document_page = DocumentPage(
@@ -145,13 +172,9 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 read_docling_json=ReadDoclingJson(store),
                 read_docling_items=ReadDoclingItems(store),
                 locate_fragment=LocateFragment(store),
-                read_project_profile=read_project_profile,
-            )
+            ),
+            header,
         )
-        alerts = SqliteAlertStore(tmp_path)
-        checks = SqliteCheckRunner(tmp_path)
-        run_checks = RunChecks(profiles, facts, checks, alerts, clock, locks)
-        list_alerts = ListAlerts(alerts)
         facts_page = FactsPage(
             FactsPageUseCases(
                 open_project=OpenProject(projects),
@@ -162,11 +185,13 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 review_entity=ReviewEntity(facts, clock, locks),
                 review_relation=ReviewRelation(facts, clock, locks),
                 get_fragments=GetFragments(store),
+                read_fragment_sources=ReadFragmentSources(store),
                 list_documents=ListDocuments(store),
                 run_checks=run_checks,
                 list_alerts=list_alerts,
-                read_project_profile=read_project_profile,
-            )
+                read_project_status=read_project_status,
+            ),
+            header,
         )
         alerts_page = AlertsPage(
             AlertsPageUseCases(
@@ -175,8 +200,8 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 list_alerts=list_alerts,
                 dismiss_alert=DismissAlert(alerts, clock, locks),
                 get_fragments=GetFragments(store),
-                read_project_profile=read_project_profile,
-            )
+            ),
+            header,
         )
         propose = ProposeFacts(profiles, facts, clock, locks)
         mcp = create_mcp_server(
@@ -206,14 +231,15 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 query_graph=QueryGraph(graphs),
                 list_facts=ListFacts(facts, profiles),
                 get_fragments=GetFragments(store),
-                read_project_profile=read_project_profile,
-            )
+            ),
+            header,
         )
         return UiWorld(
             tmp_path,
             Shell(
                 home,
-                project_page,
+                overview_page,
+                documents_page,
                 document_page,
                 facts_page,
                 alerts_page,

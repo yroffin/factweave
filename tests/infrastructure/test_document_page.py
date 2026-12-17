@@ -102,7 +102,7 @@ async def test_only_imported_documents_link_to_their_page(make_ui: MakeUi) -> No
     failed = world.store.add(DEMO, DocumentFileName("broken.pdf"), NOW)
     world.store.fail(DEMO, failed.id, "Bad PDF")
     async with user_simulation(root=world.shell.render) as user:
-        await user.open("/projects/demo")
+        await user.open("/projects/demo/documents")
         assert count(user, "document-link") == 1
         user.find(marker="document-link").click()
         await user.should_see("rc.pdf", marker="file-name")

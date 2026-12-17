@@ -17,6 +17,7 @@ from factweave.domain.documents import (
     FragmentFilter,
     FragmentLocation,
     FragmentQuery,
+    FragmentSource,
     ImportDurations,
     NoSearchWordError,
 )
@@ -634,3 +635,17 @@ def test_fragments_by_id(store: SqliteDocumentStore) -> None:
     ids = imported_named(store, "rc.pdf", LOCATED)
     found = store.fragments_by_id(DEMO, [ids[2], ids[0], 999])
     assert sorted((s.id, s.fragment) for s in found) == [(ids[0], LOCATED[0]), (ids[2], LOCATED[2])]
+
+
+def test_fragment_sources_give_the_document_and_pages(store: SqliteDocumentStore) -> None:
+    assert store.fragment_sources(DEMO, [1]) == []  # no database yet
+    document_id = imported_document(store, LOCATED)
+    ids = [s.id for s in store.fragments(DEMO, document_id, FragmentFilter(), 0, 20)]
+    sources = sorted(
+        store.fragment_sources(DEMO, [ids[1], ids[3], 999]), key=lambda s: s.fragment_id
+    )
+    assert sources == [
+        FragmentSource(ids[1], document_id, "rc.pdf", (1, 2)),
+        FragmentSource(ids[3], document_id, "rc.pdf", ()),
+    ]
+    assert store.fragment_sources(DEMO, []) == []

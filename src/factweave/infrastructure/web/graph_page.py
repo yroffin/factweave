@@ -4,6 +4,7 @@ Graph page).
 Every read goes through run.io_bound: it may rebuild the graph first.
 """
 
+import html
 import json
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -14,7 +15,6 @@ from nicegui import events, run, ui
 from factweave.application.documents import OpenProject
 from factweave.application.facts import ListFacts
 from factweave.application.graph import QueryGraph, ViewGraph
-from factweave.application.projects import ReadProjectProfile
 from factweave.application.reading import GetFragments, InvalidArgumentError
 from factweave.domain.facts import FactFilter, FactStatus
 from factweave.domain.graph import (
@@ -36,12 +36,18 @@ from factweave.domain.graph import (
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.facts_page import format_value
 from factweave.infrastructure.web.i18n import error_text, t, tn
-from factweave.infrastructure.web.profile_page import profile_badge
+from factweave.infrastructure.web.names import display_name
+from factweave.infrastructure.web.project_header import ProjectHeader, Tab, breadcrumb
 from factweave.infrastructure.web.sources import show_source, source_panel
-from factweave.infrastructure.web.theme import back_link, card, page_column
+from factweave.infrastructure.web.theme import card, page_column
 
-DEFAULT_KINDS = frozenset({"issue", ALERT})
-"""Shown when the page opens: issues and alerts."""
+FINDINGS_TYPE = "issue"
+"""The default view shows the entities of this type and what they concern."""
+CAPTION_MAX = 30
+"""Characters of a node caption drawn; the whole caption shows on hover."""
+CROWDED_NODES = 60
+"""Above this many nodes, overlapping captions are hidden (zooming in shows them)."""
+LEGEND_PER_LINE = 6
 STATUSES = (FactStatus.PROPOSED.value, FactStatus.VALIDATED.value)
 _GRAPH_ERRORS = (GraphRebuildError,)
 _QUERY_ERRORS = (InvalidArgumentError, GraphQueryError, GraphRebuildError)
@@ -54,7 +60,6 @@ class GraphPageUseCases:
     query_graph: QueryGraph
     list_facts: ListFacts
     get_fragments: GetFragments
-    read_project_profile: ReadProjectProfile
 
 
 def info_text(info: GraphInfo) -> str:
@@ -88,6 +93,32 @@ def _category(node: GraphNode) -> str:
     return node.entity_type or node.kind
 
 
+def short_caption(caption: str) -> str:
+    """At most CAPTION_MAX characters, cut with `…`."""
+    return caption if len(caption) <= CAPTION_MAX else caption[: CAPTION_MAX - 1] + "\u2026"
+
+
+def _tooltip_text(caption: str) -> str:
+    """The caption as ECharts shows it in a tooltip: HTML, `{` and `}` not read as
+    templates."""
+    return html.escape(caption).replace("{", "&#123;").replace("}", "&#125;")
+
+
+def every_type(entity_types: tuple[str, ...]) -> frozenset[str]:
+    return frozenset({*entity_types, ALERT})
+
+
+def default_filter(entity_types: tuple[str, ...]) -> GraphViewFilter:
+    """What the page opens on: the findings and every node one step from one of them;
+    every type when the project has no finding."""
+    return GraphViewFilter(
+        kinds=every_type(entity_types),
+        statuses=frozenset(STATUSES),
+        around_type=FINDINGS_TYPE if FINDINGS_TYPE in entity_types else None,
+        depth=1,
+    )
+
+
 def chart_options(nodes: list[GraphNode], edges: list[GraphEdge]) -> dict[str, Any]:
     """ECharts options of a force-directed graph: one category (colour) per entity
     type, and Alert, Fragment, Document; edge types shown on hover. Nodes are
@@ -97,46 +128,48 @@ def chart_options(nodes: list[GraphNode], edges: list[GraphEdge]) -> dict[str, A
         return {"tooltip": {}, "series": []}
     categories = sorted({_category(node) for node in nodes})
     index = {node.key: i for i, node in enumerate(nodes)}
+    legend_lines = -(-len(categories) // LEGEND_PER_LINE)
+    series: dict[str, Any] = {
+        "type": "graph",
+        "layout": "force",
+        "top": 24 * legend_lines + 16,
+        "roam": True,
+        "draggable": True,
+        "force": {"repulsion": 140, "edgeLength": 70},
+        "label": {"show": True, "position": "right", "fontSize": 10},
+        "edgeSymbol": ["none", "arrow"],
+        "edgeSymbolSize": 6,
+        "emphasis": {"focus": "adjacency", "edgeLabel": {"show": True, "formatter": "{c}"}},
+        "categories": [{"name": name} for name in categories],
+        "data": [
+            {
+                "id": node.key,
+                "name": short_caption(node.caption),
+                "key": node.key,
+                "category": categories.index(_category(node)),
+                "symbolSize": 18 if node.kind == ENTITY else 12,
+                "value": node.kind,
+                "tooltip": {"formatter": _tooltip_text(node.caption)},
+            }
+            for node in nodes
+        ],
+        "links": [
+            {"source": index[edge.source], "target": index[edge.target], "value": edge.type}
+            for edge in edges
+        ],
+    }
+    if len(nodes) > CROWDED_NODES:
+        series["labelLayout"] = {"hideOverlap": True}
     return {
         "tooltip": {},
-        "legend": [{"data": categories, "type": "scroll", "bottom": 0}],
-        "series": [
-            {
-                "type": "graph",
-                "layout": "force",
-                "roam": True,
-                "draggable": True,
-                "force": {"repulsion": 140, "edgeLength": 70},
-                "label": {"show": True, "position": "right", "fontSize": 10},
-                "edgeSymbol": ["none", "arrow"],
-                "edgeSymbolSize": 6,
-                "emphasis": {"focus": "adjacency", "edgeLabel": {"show": True, "formatter": "{c}"}},
-                "categories": [{"name": name} for name in categories],
-                "data": [
-                    {
-                        "id": node.key,
-                        "name": node.caption,
-                        "key": node.key,
-                        "category": categories.index(_category(node)),
-                        "symbolSize": 18 if node.kind == ENTITY else 12,
-                        "value": node.kind,
-                    }
-                    for node in nodes
-                ],
-                "links": [
-                    {"source": index[edge.source], "target": index[edge.target], "value": edge.type}
-                    for edge in edges
-                ],
-            }
-        ],
+        "legend": [{"data": categories, "type": "plain", "top": 0}],
+        "series": [series],
     }
 
 
 @dataclass
 class _State:
-    view_filter: GraphViewFilter = field(
-        default_factory=lambda: GraphViewFilter(kinds=DEFAULT_KINDS, statuses=frozenset(STATUSES))
-    )
+    view_filter: GraphViewFilter = field(default_factory=lambda: default_filter(()))
     entity_types: tuple[str, ...] = ()
     selected: str | None = None
     result: GraphResult | None = None
@@ -146,22 +179,23 @@ class _State:
 class GraphPage:
     """Renders /projects/<name>/graph; one instance serves every client."""
 
-    def __init__(self, use_cases: GraphPageUseCases) -> None:
+    def __init__(self, use_cases: GraphPageUseCases, header: ProjectHeader) -> None:
         self._use_cases = use_cases
+        self._header = header
 
     def render(self, name: str) -> None:
         # The page container shrinks to its content, and the chart has no width of
         # its own: without a width set here it gets 0 px and ECharts fails to lay
         # the graph out.
         with page_column("max-w-screen-2xl").style("width: calc(100vw - 2rem)"):
-            back_link(f"← {name}", f"/projects/{name}")
             try:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
+                breadcrumb()
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
-            profile_badge(self._use_cases.read_project_profile, project)
+            self._header.render(project, Tab.GRAPH)
             self._body(project)
 
     def _body(self, project: ProjectName) -> None:
@@ -175,15 +209,34 @@ class GraphPage:
             spinner.set_visibility(False)
             info = ui.label().classes("text-sm text-slate-600 tabular-nums").mark("graph-info")
             ui.space()
-            for text, target, marker in (
-                (t("common.facts"), f"/projects/{project}/facts", "facts-link"),
-                (t("common.alerts"), f"/projects/{project}/alerts", "alerts-link"),
-            ):
-                ui.link(text, target).classes(
-                    "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
-                ).mark(marker)
+            findings_button = (
+                ui.button(t("graph.show_findings"), icon="report")
+                .props("flat dense no-caps")
+                .mark("show-findings")
+            )
+            everything_button = (
+                ui.button(t("graph.show_everything"), icon="select_all")
+                .props("flat dense no-caps")
+                .mark("show-everything")
+            )
         with ui.row().classes("w-full no-wrap items-start gap-5"):
-            with card("w-60 shrink-0 p-4 gap-2"):
+            with ui.column().classes("grow min-w-0 gap-2"):
+                message = ui.label().classes("text-sm text-slate-500").mark("graph-message")
+                hint = (
+                    ui.label(t("graph.hint"))
+                    .classes("text-xs text-slate-500 italic")
+                    .mark("graph-hint")
+                )
+                chart = ui.echart(chart_options([], []))
+                chart.classes("w-full h-[640px] min-h-[600px]").mark("graph-chart")
+                back_button = (
+                    ui.button(t("graph.back_to_filters"), icon="filter_alt")
+                    .props("flat dense no-caps")
+                    .mark("back-to-filters")
+                )
+                back_button.set_visibility(False)
+            side = ui.column().classes("w-80 shrink-0 gap-3")
+            with side, card("w-full p-4 gap-2"):
                 ui.label(t("common.entity_types")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-500"
                 )
@@ -218,27 +271,27 @@ class GraphPage:
                     .classes("w-full")
                     .mark("depth")
                 )
-            with ui.column().classes("grow min-w-0 gap-2"):
-                message = ui.label().classes("text-sm text-slate-500").mark("graph-message")
-                chart = ui.echart(chart_options([], []))
-                chart.classes("w-full h-[600px]").mark("graph-chart")
-                back_button = (
-                    ui.button(t("graph.back_to_filters"), icon="filter_alt")
-                    .props("flat dense no-caps")
-                    .mark("back-to-filters")
-                )
-                back_button.set_visibility(False)
-            with ui.column().classes("w-96 shrink-0 gap-3"):
+                with depth_select:
+                    depth_tooltip = ui.tooltip(t("graph.hint"))
+                depth_select.disable()
+            with side:
                 details = ui.column().classes("w-full gap-2").mark("node-panel")
                 details.set_visibility(False)
                 panel = source_panel()
+                panel.classes(remove="w-96 sticky top-4").classes("w-full")
 
         def use_example(query: str) -> None:
             query_box.value = query
 
-        with card("w-full p-4 gap-3"):
+        with (
+            card("w-full p-0 overflow-hidden"),
+            ui.expansion(t("graph.query_title"), icon="code")
+            .classes("w-full")
+            .props("header-class=text-sm")
+            .mark("query-panel"),
+            ui.column().classes("w-full gap-3 px-4 pb-4"),
+        ):
             with ui.row().classes("w-full items-center gap-2"):
-                ui.label(t("graph.query_title")).classes("text-sm font-semibold text-slate-900")
                 ui.space()
                 with (
                     ui.button(t("graph.examples"), icon="list")
@@ -268,19 +321,23 @@ class GraphPage:
             spinner.set_visibility(state.loading > 0)
 
         async def load() -> None:
+            asked = state.view_filter
             busy(1)
             try:
-                view = await run.io_bound(use_cases.view_graph.execute, project, state.view_filter)
+                view = await run.io_bound(use_cases.view_graph.execute, project, asked)
             except _GRAPH_ERRORS as error:
                 ui.notify(error_text(error), type="negative")
                 message.text = error_text(error)
                 return
             finally:
                 busy(-1)
+            if asked != state.view_filter:
+                return  # the filter changed meanwhile: the load asked since then draws
             info.text = info_text(view.info)
             if view.entity_types != state.entity_types:
                 state.entity_types = view.entity_types
                 fill_types()
+            findings_button.set_visibility(FINDINGS_TYPE in state.entity_types)
             back_button.set_visibility(state.view_filter.only_keys is not None)
             if view.too_many is not None:
                 message.text = t("graph.too_many", count=view.too_many, max=MAX_VIEW_NODES)
@@ -299,7 +356,7 @@ class GraphPage:
             with types_box:
                 for kind in (*state.entity_types, ALERT):
                     ui.checkbox(
-                        kind,
+                        display_name(kind),
                         value=kind in state.view_filter.kinds,
                         on_change=partial(toggle_kind, kind),
                     ).props("dense").mark(f"type-filter type-{kind}")
@@ -307,6 +364,35 @@ class GraphPage:
         async def set_filter(**changes: Any) -> None:  # noqa: ANN401
             state.view_filter = replace(state.view_filter, **changes)
             await load()
+
+        async def start() -> None:
+            """Learn the entity types (nothing drawn), then open on the default view."""
+            busy(1)
+            try:
+                types = await run.io_bound(
+                    use_cases.view_graph.execute, project, GraphViewFilter(kinds=frozenset())
+                )
+            except _GRAPH_ERRORS as error:
+                ui.notify(error_text(error), type="negative")
+                message.text = error_text(error)
+                return
+            finally:
+                busy(-1)
+            await show_view(default_filter(types.entity_types))
+
+        async def show_view(view_filter: GraphViewFilter) -> None:
+            """A new set of types, the statuses chosen kept: the type boxes follow it."""
+            state.view_filter = replace(
+                view_filter, statuses=state.view_filter.statuses, center=None, only_keys=None
+            )
+            fill_types()
+            await load()
+
+        async def show_findings() -> None:
+            await show_view(default_filter(state.entity_types))
+
+        async def show_everything() -> None:
+            await show_view(GraphViewFilter(kinds=every_type(state.entity_types)))
 
         async def toggle_kind(kind: str, event: events.ValueChangeEventArguments[bool]) -> None:
             kinds = set(state.view_filter.kinds)
@@ -333,6 +419,9 @@ class GraphPage:
 
         async def select(key: str) -> None:
             state.selected = key
+            hint.set_visibility(False)
+            depth_tooltip.set_visibility(False)
+            depth_select.enable()
             if depth_select.value:
                 await set_filter(center=key)
             busy(1)
@@ -498,6 +587,8 @@ class GraphPage:
             keys |= {e.source for e in state.result.edges} | {e.target for e in state.result.edges}
             await set_filter(only_keys=frozenset(keys))
 
+        findings_button.on_click(show_findings)
+        everything_button.on_click(show_everything)
         chart.on_point_click(on_click)
         for box in status_boxes.values():
             box.on_value_change(on_statuses)
@@ -506,4 +597,4 @@ class GraphPage:
         depth_select.on_value_change(on_depth)
         back_button.on_click(lambda: set_filter(only_keys=None))
         run_button.on_click(run_query)
-        ui.timer(0, load, once=True)
+        ui.timer(0, start, once=True)

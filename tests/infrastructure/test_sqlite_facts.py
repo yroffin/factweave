@@ -19,6 +19,8 @@ from factweave.domain.facts import (
     ProposedFactLine,
     ProposedRelation,
     Review,
+    ReviewCounts,
+    ReviewProgress,
     RunInfo,
     StatusChange,
     StatusCount,
@@ -342,3 +344,30 @@ def test_a_version_6_database_gets_the_review_columns(tmp_path: Path) -> None:
         for table in ("fact", "relation"):
             columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
             assert {"reviewed_at", "review_note"} <= columns
+
+
+def test_review_progress_counts_facts_and_relations_by_status(
+    documents: SqliteDocumentStore, facts: SqliteFactStore
+) -> None:
+    assert facts.review_progress(DEMO) == ReviewProgress()  # no database yet
+    first, second = imported(documents, "rc.pdf")
+    result = facts.write(DEMO, TENDER, RunInfo(NOW), vigy(first, second))
+    stored = facts.entity(DEMO, result.entity_ids["cons"])
+    assert stored is not None
+    buyer, amount = stored.facts
+    [relation] = stored.relations
+    facts.apply_review(
+        DEMO,
+        Review(
+            NOW,
+            None,
+            facts=(
+                StatusChange(buyer.id, FactStatus.VALIDATED),
+                StatusChange(amount.id, FactStatus.REJECTED),
+            ),
+            relations=(StatusChange(relation.id, FactStatus.VALIDATED),),
+        ),
+    )
+    progress = facts.review_progress(DEMO)
+    assert progress == ReviewProgress(ReviewCounts(1, 1, 1), ReviewCounts(0, 1, 0))
+    assert (progress.proposed, progress.reviewed, progress.total) == (1, 3, 4)

@@ -11,12 +11,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from factweave.infrastructure.web.alerts_page import AlertsPage
 from factweave.infrastructure.web.document_page import DocumentPage
+from factweave.infrastructure.web.documents_page import DocumentsPage
 from factweave.infrastructure.web.facts_page import FactsPage
 from factweave.infrastructure.web.graph_page import GraphPage
 from factweave.infrastructure.web.home_page import HomePage
 from factweave.infrastructure.web.i18n import Language, current_language, set_language, t
+from factweave.infrastructure.web.overview_page import OverviewPage
 from factweave.infrastructure.web.profile_page import ProfilePage
-from factweave.infrastructure.web.project_page import ProjectPage
 from factweave.infrastructure.web.theme import apply_theme
 from factweave.infrastructure.web.tools_page import ToolsPage
 
@@ -27,7 +28,8 @@ class Shell:
     def __init__(
         self,
         home_page: HomePage,
-        project_page: ProjectPage,
+        overview_page: OverviewPage,
+        documents_page: DocumentsPage,
         document_page: DocumentPage,
         facts_page: FactsPage,
         alerts_page: AlertsPage,
@@ -36,7 +38,8 @@ class Shell:
         profile_page: ProfilePage,
     ) -> None:
         self._home_page = home_page
-        self._project_page = project_page
+        self._overview_page = overview_page
+        self._documents_page = documents_page
         self._document_page = document_page
         self._facts_page = facts_page
         self._alerts_page = alerts_page
@@ -82,7 +85,8 @@ class Shell:
         pages = ui.sub_pages(
             {
                 "/": self._home_page.render,
-                "/projects/{name}": self._project_page.render,
+                "/projects/{name}": self._overview_page.render,
+                "/projects/{name}/documents": self._documents_page.render,
                 "/projects/{name}/documents/{document_id}": self._document_page.render,
                 "/projects/{name}/facts": self._facts_page.render,
                 "/projects/{name}/alerts": self._alerts_page.render,

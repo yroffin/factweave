@@ -1,4 +1,4 @@
-"""The Facts page: review of the facts proposed over MCP (spec: ui.md, Facts page)."""
+"""The Review page: review of the facts proposed over MCP (spec: ui.md, Review page)."""
 
 import asyncio
 from collections.abc import Callable
@@ -22,6 +22,7 @@ from factweave.domain.facts import (
     ProposedRelation,
 )
 from factweave.domain.projects import ProjectName
+from factweave.domain.review import ReviewDecision
 from factweave.infrastructure.web.facts_page import format_value, highlighted
 from factweave.infrastructure.web.i18n import t
 
@@ -152,14 +153,17 @@ def badge(user: User, marker: str) -> str:
 
 async def open_facts(user: User) -> None:
     await user.open("/projects/demo/facts")
-    await user.should_see("Facts of demo")
+    await user.should_see(marker="review-title")
 
 
 async def until(check: Callable[[], bool], _user: User) -> None:
     """Wait for background work (actions run off the event loop) to show."""
     for _ in range(100):
-        if check():
-            return
+        try:
+            if check():
+                return
+        except AssertionError:  # an element not shown yet
+            pass
         await asyncio.sleep(0.02)
     assert check()
 
@@ -186,24 +190,57 @@ async def press(user: User, key: str) -> None:
     await asyncio.sleep(0)
 
 
+GENERIC_MARKERS = {"row", "value", "relation", "entity-card", "finding"}
+
+
 def selected(user: User) -> list[str]:
-    rows = user.find(marker="fact").elements
+    """Markers of the selected row: `fact-<id>`, `relation-<id>` or `entity-<id>` (a
+    finding)."""
+    rows = [*user.find(marker="row").elements]
     return [
         m
         for row in rows
         if facts_page.SELECTED_FACT in " ".join(row.classes)
         for m in row._markers
-        if m != "fact"
+        if m not in GENERIC_MARKERS
     ]
 
 
-async def test_the_project_page_links_to_the_facts_page(make_ui: MakeUi) -> None:
+def tooltips(user: User, marker: str) -> list[str]:
+    """Texts of the tooltips inside the elements with this marker."""
+    found = []
+    for element in user.find(marker=marker).elements:
+        found += [c.text for c in element.descendants() if isinstance(c, ui.tooltip)]
+    return found
+
+
+def select_value(user: User, marker: str, value: object) -> None:
+    [element] = user.find(marker=marker).elements
+    assert isinstance(element, ui.select)
+    element.value = value
+
+
+def tab_text(user: User, tab: str) -> str:
+    [link] = user.find(marker=f"tab-{tab}").elements
+    assert isinstance(link, ui.link)
+    return link.text
+
+
+async def test_the_review_tab_counts_what_is_left_to_review(make_ui: MakeUi) -> None:
     world = make_ui()
-    seed(world)
+    vigy = seed(world)
+    [buyer] = fact_ids(world, vigy.entities["cons"], "buyer")
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo")
-        user.find(marker="facts-link").click()
-        await user.should_see("Facts of demo")
+        assert tab_text(user, "review") == "To review (18)"  # 15 facts + 3 relations
+        assert tab_text(user, "alerts") == "Alerts"  # no open alert: no count
+        user.find(marker="tab-review").click()
+        await user.should_see(marker="review-title")
+        assert user.find(marker="tab-review").elements.pop()._markers.count("tab-current") == 1
+        assert texts(user, "reviewed-count") == ["0 of 18 reviewed"]
+        user.find(marker=f"validate-fact fact-{buyer}").click()
+        await until(lambda: tab_text(user, "review") == "To review (17)", user)
+        assert texts(user, "reviewed-count") == ["1 of 18 reviewed"]
 
 
 async def test_unknown_project(make_ui: MakeUi) -> None:
@@ -213,27 +250,58 @@ async def test_unknown_project(make_ui: MakeUi) -> None:
         await user.should_see("Project missing not found", marker="not-found")
 
 
-async def test_a_project_without_facts(make_ui: MakeUi) -> None:
+async def test_a_project_without_facts_invites_to_ask_the_assistant(make_ui: MakeUi) -> None:
     world = make_ui()
     (world.root / "demo" / "files").mkdir(parents=True)
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
-        await user.should_see(t("facts.empty"), marker="no-entity")
+        await user.should_see(t("review.nothing_yet"), marker="no-entity")
+        [link] = user.find(marker="go-overview").elements
+        assert isinstance(link, ui.link)
+        assert link.props["href"] == "/projects/demo"
 
 
-async def test_entities_by_type_with_counts_issues_first_by_severity(make_ui: MakeUi) -> None:
+async def test_everything_reviewed(make_ui: MakeUi) -> None:
+    world = make_ui()
+    _, rc = document(world, "rc.pdf", RC)
+    result = world.propose.execute(
+        DEMO,
+        "tender",
+        Proposal(
+            entities=(ProposedEntity("lot", "lot", "Lot 1"),),
+            facts=(
+                ProposedFactLine(EntityRef(key="lot"), "number", "1", rc[0]),
+                ProposedFactLine(EntityRef(key="lot"), "title", "MOE", rc[0]),
+            ),
+        ),
+    )
+    for attribute in ("number", "title"):
+        [fact_id] = fact_ids(world, result.entity_ids["lot"], attribute)
+        world.review.execute(DEMO, fact_id, ReviewDecision.VALIDATE, None)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_facts(user)
+        await user.should_see("Everything is reviewed.", marker="no-entity")
+        await user.should_see(marker="see-alerts")
+        user.find(marker="run-checks").click()
+        await user.should_see("Checks run: 0 errors, 0 warnings, 0 info")
+        select_value(user, "status-filter", "validated")
+        await until(lambda: texts(user, "entity-label") == ["Lot 1"], user)
+
+
+async def test_types_findings_first_with_what_is_left(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
-        assert [
-            e.text for e in sorted(user.find(marker="type-entry").elements, key=lambda e: e.id)
-        ] == [
-            "issue · 2 / 0 / 0",
-            "consultation · 1 / 0 / 0",
-            "lot · 1 / 0 / 0",
-            "criterion · 2 / 0 / 0",
+        names = [e.text for e in sorted(user.find(marker="type-name").elements, key=lambda e: e.id)]
+        assert names == ["All types", "Findings", "consultation", "lot", "criterion"]
+        assert texts(user, "type-count") == [
+            "2 to review",
+            "1 to review",
+            "1 to review",
+            "2 to review",
         ]
+        assert tooltips(user, "type-issue") == ["issue: 2 proposed / 0 validated / 0 rejected"]
         assert texts(user, "entity-label") == [
             "Missing DPGF",  # error
             "Duration mismatch",  # warning
@@ -243,25 +311,47 @@ async def test_entities_by_type_with_counts_issues_first_by_severity(make_ui: Ma
             "Technical value",
         ]
         assert texts(user, "counter") == ["1\u20136 of 6"]
-        user.find(marker="reject-entity entity-" + str(vigy.entities["lot"])).click()
+        lot = vigy.entities["lot"]
+        user.find(marker=f"reject-entity entity-{lot}").click()
         await user.should_see(marker="confirm-reject")
         user.find(marker="confirm-reject").click()
-        await until(
-            lambda: "lot · 0 / 0 / 1" in [e.text for e in user.find(marker="type-entry").elements],
-            user,
-        )
-        user.find(content="criterion · 2 / 0 / 0").click()
+        await until(lambda: count(user, "type-done") == 1, user)  # lot: nothing left
+        assert badge(user, f"entity-status entity-{lot}") == "rejected"
+        assert "Lot 1" in texts(user, "entity-label")  # kept on the page
+        user.find(marker="type-criterion").click()
         await until(lambda: texts(user, "entity-label") == ["Price", "Technical value"], user)
 
 
-async def test_a_source_shows_the_fragment_with_the_raw_text_highlighted(
-    make_ui: MakeUi,
-) -> None:
+async def test_names_are_displayed_without_underscores(make_ui: MakeUi) -> None:
+    world = make_ui()
+    seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_facts(user)
+        assert "execution duration" in texts(user, "attribute-name")
+        [label] = [
+            e
+            for e in user.find(marker="attribute-name").elements
+            if isinstance(e, ui.label) and e.text == "execution duration"
+        ]
+        assert [c.text for c in label.descendants() if isinstance(c, ui.tooltip)] == [
+            "execution_duration"
+        ]
+        assert "HAS LOT \u2192 Lot 1" in texts(user, "relation-text")
+
+
+async def test_a_source_reads_file_and_page_and_opens_the_fragment(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     [twelve, *_] = fact_ids(world, vigy.entities["cons"], "execution_duration")
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
+        [source] = user.find(marker=f"source fact-{twelve}").elements
+        assert isinstance(source, ui.button)
+        assert source.text == "rc.pdf, p. 2"
+        fragment = vigy.fragments["rc.pdf"][1]
+        assert tooltips(user, f"source fact-{twelve}") == [
+            f"run {vigy.run_id} \u00b7 #{fragment} \u00b7 \u201c12 mois\u201d"
+        ]
         user.find(marker=f"source fact-{twelve}").click()
         await user.should_see(marker="source-document")
         assert texts(user, "source-document") == ["rc.pdf"]
@@ -273,7 +363,6 @@ async def test_a_source_shows_the_fragment_with_the_raw_text_highlighted(
         assert texts(user, "source-headings") == ["Rules"]
         [link] = user.find(marker="source-link").elements
         assert isinstance(link, ui.link)
-        fragment = vigy.fragments["rc.pdf"][1]
         assert link.props["href"] == (
             f"/projects/demo/documents/{vigy.documents['rc.pdf']}?fragment={fragment}"
         )
@@ -281,21 +370,41 @@ async def test_a_source_shows_the_fragment_with_the_raw_text_highlighted(
         await user.should_see(f"#{fragment}", marker="fragment-target")
 
 
-async def test_validate_then_undo_a_fact(make_ui: MakeUi) -> None:
+async def test_no_technical_text_outside_tooltips(make_ui: MakeUi) -> None:
+    world = make_ui()
+    vigy = seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_facts(user)
+        shown = [
+            e.text
+            for e in user.find(marker="entities").elements.pop().descendants()
+            if isinstance(e, ui.label | ui.button | ui.badge)
+            and not any(isinstance(a, ui.tooltip) for a in e.ancestors())
+        ]
+        page = " ".join(shown)
+        assert f"run {vigy.run_id}" not in page
+        assert "#" not in page
+        for word in ("single", "confirmed", "many"):
+            assert word not in shown
+
+
+async def test_validate_then_undo_a_value(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     [buyer] = fact_ids(world, vigy.entities["cons"], "buyer")
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
+        await user.should_not_see(marker=f"row-status fact-{buyer}")
         user.find(marker=f"validate-fact fact-{buyer}").click()
-        await until(lambda: badge(user, f"fact-status fact-{buyer}") == "validated", user)
+        await until(lambda: count(user, f"undo-fact fact-{buyer}") == 1, user)
         assert status(world, buyer) is FactStatus.VALIDATED
+        assert tooltips(user, f"row-status fact-{buyer}") == ["validated"]
         user.find(marker=f"undo-fact fact-{buyer}").click()
-        await until(lambda: badge(user, f"fact-status fact-{buyer}") == "proposed", user)
+        await until(lambda: count(user, f"validate-fact fact-{buyer}") == 1, user)
         assert status(world, buyer) is FactStatus.PROPOSED
 
 
-async def test_reject_a_fact_with_a_note(make_ui: MakeUi) -> None:
+async def test_reject_a_value_with_a_note(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     [title] = fact_ids(world, vigy.entities["cons"], "title")
@@ -305,27 +414,39 @@ async def test_reject_a_fact_with_a_note(make_ui: MakeUi) -> None:
         await user.should_see(marker="reject-note")
         user.find(marker="reject-note").type("not the title")
         user.find(marker="confirm-reject").click()
-        await until(lambda: "Note: not the title" in texts(user, "review-note"), user)
+        await until(
+            lambda: (
+                tooltips(user, f"row-status fact-{title}")
+                == ["rejected \u00b7 Note: not the title"]
+            ),
+            user,
+        )
         fact = world.facts.fact(DEMO, title)
         assert fact is not None
         assert (fact.status, fact.review_note) == (FactStatus.REJECTED, "not the title")
 
 
-async def test_choosing_a_value_resolves_the_conflict(make_ui: MakeUi) -> None:
+async def test_one_row_per_value_and_choosing_a_value_resolves_the_conflict(
+    make_ui: MakeUi,
+) -> None:
     world = make_ui()
     vigy = seed(world)
     twelve, twelve_too, ten = fact_ids(world, vigy.entities["cons"], "execution_duration")
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
-        assert count(user, "agreement-conflict") == 1
+        assert count(user, "conflict") == 1
+        await user.should_see("Different values")
+        # 12 months twice: one row listing both sources
+        assert count(user, f"row value fact-{twelve}") == 1
+        assert count(user, f"row value fact-{twelve_too}") == 0
+        assert count(user, f"source fact-{twelve_too}") == 1
         user.find(marker=f"choose-value fact-{twelve}").click()
-        await until(lambda: count(user, "agreement-conflict") == 0, user)
+        await until(lambda: count(user, "conflict") == 0, user)
         assert [status(world, i) for i in (twelve, twelve_too, ten)] == [
             FactStatus.VALIDATED,
             FactStatus.VALIDATED,
             FactStatus.REJECTED,
         ]
-        assert count(user, "agreement-confirmed") == 1
 
 
 async def test_rejecting_an_entity_rejects_its_facts_and_relations(make_ui: MakeUi) -> None:
@@ -345,7 +466,7 @@ async def test_rejecting_an_entity_rejects_its_facts_and_relations(make_ui: Make
     assert has_lot.status is FactStatus.REJECTED
 
 
-async def test_validate_all_and_review_a_relation(make_ui: MakeUi) -> None:
+async def test_validate_all_keeps_the_entity_until_the_page_changes(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     price = vigy.entities["price"]
@@ -354,17 +475,18 @@ async def test_validate_all_and_review_a_relation(make_ui: MakeUi) -> None:
     ]
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
+        await user.should_not_see(marker=f"entity-status entity-{price}")  # proposed
         user.find(marker=f"validate-entity entity-{price}").click()
         await until(lambda: badge(user, f"entity-status entity-{price}") == "validated", user)
+        assert "Price" in texts(user, "entity-label")
         user.find(marker=f"validate-relation relation-{has_criterion.id}").click()
-        await until(
-            lambda: badge(user, f"relation-status relation-{has_criterion.id}") == "validated",
-            user,
-        )
-        assert texts(user, "relation-text").count("HAS_CRITERION → Price") == 1
+        await until(lambda: count(user, f"undo-relation relation-{has_criterion.id}") == 1, user)
+        assert world.facts.relations_of(DEMO, price)[0].status is FactStatus.VALIDATED
+        user.find(marker="type-criterion").click()  # the type changes: the list is read again
+        await until(lambda: texts(user, "entity-label") == ["Technical value"], user)
 
 
-async def test_filters_combine(make_ui: MakeUi) -> None:
+async def test_filters_combine_and_more_filters_start_closed(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     later = world.propose.execute(
@@ -384,62 +506,68 @@ async def test_filters_combine(make_ui: MakeUi) -> None:
     [buyer] = fact_ids(world, vigy.entities["cons"], "buyer")
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
+        [more] = user.find(marker="more-filters").elements
+        assert isinstance(more, ui.expansion)
+        assert more.value is False
+        [show] = user.find(marker="status-filter").elements
+        assert isinstance(show, ui.select)
+        assert show.value == "proposed"
+        assert list(show.options.values()) == ["To review", "Validated", "Rejected", "Everything"]
         user.find(marker=f"validate-fact fact-{buyer}").click()
-        await until(lambda: badge(user, f"fact-status fact-{buyer}") == "validated", user)
+        await until(lambda: status(world, buyer) is FactStatus.VALIDATED, user)
 
-        def select(marker: str, value: object) -> None:
-            [element] = user.find(marker=marker).elements
-            assert isinstance(element, ui.select)
-            element.value = value
-
-        select("document-filter", vigy.documents["cctp.pdf"])
+        select_value(user, "document-filter", vigy.documents["cctp.pdf"])
         await until(
             lambda: texts(user, "entity-label") == ["Duration mismatch", "Vigy", "Lot 1"], user
         )
-        select("run-filter", later.run_id)
+        select_value(user, "run-filter", later.run_id)
         await until(lambda: texts(user, "entity-label") == ["Lot 1"], user)
-        select("run-filter", 0)
+        select_value(user, "run-filter", 0)
         user.find(marker="conflict-filter").click()
         await until(lambda: texts(user, "entity-label") == ["Vigy"], user)
-        assert texts(user, "attribute-name") == ["execution_duration"]
+        assert texts(user, "attribute-name") == ["execution duration"]
         user.find(marker="conflict-filter").click()
-        select("document-filter", 0)
-        select("status-filter", "validated")
+        select_value(user, "document-filter", 0)
+        select_value(user, "status-filter", "validated")
         await until(lambda: texts(user, "entity-label") == ["Vigy"], user)
-        select("status-filter", "")
+        select_value(user, "status-filter", "")
         user.find(marker="text-filter").type("technical")
         await until(lambda: texts(user, "entity-label") == ["Technical value"], user)
         user.find(marker="text-filter").clear()
-        user.find(content="issue · 2 / 0 / 0").click()
-        select("document-filter", vigy.documents["rc.pdf"])
+        user.find(marker="type-issue").click()
+        select_value(user, "document-filter", vigy.documents["rc.pdf"])
         await until(lambda: texts(user, "entity-label") == ["Missing DPGF"], user)
 
 
 async def test_keys_move_validate_and_reject(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
-    dpgf = vigy.entities["dpgf"]
-    kind, summary, severity = (
-        fact_ids(world, dpgf, name)[0] for name in ("kind", "summary", "severity")
-    )
+    dpgf, duration, cons = (vigy.entities[k] for k in ("dpgf", "duration", "cons"))
+    [buyer] = fact_ids(world, cons, "buyer")
+    [title] = fact_ids(world, cons, "title")
     async with user_simulation(root=world.shell.render) as user:
         await open_facts(user)
-        assert selected(user) == [f"fact-{kind}"]  # the first fact shown
+        assert selected(user) == [f"entity-{dpgf}"]  # the first finding
         await press(user, "j")
-        assert selected(user) == [f"fact-{summary}"]
-        await press(user, "v")
-        await until(lambda: badge(user, f"fact-status fact-{summary}") == "validated", user)
+        assert selected(user) == [f"entity-{duration}"]
+        await press(user, "v")  # confirms the finding
+        await until(lambda: count(user, f"undo-entity entity-{duration}") == 1, user)
+        await press(user, "j")
+        assert selected(user) == [f"fact-{buyer}"]
         await press(user, "j")
         await press(user, "r")
-        await until(lambda: badge(user, f"fact-status fact-{severity}") == "rejected", user)
+        await until(lambda: status(world, title) is FactStatus.REJECTED, user)
         await press(user, "k")
         await press(user, "k")
-        assert selected(user) == [f"fact-{kind}"]
-    assert [status(world, i) for i in (kind, summary, severity)] == [
-        FactStatus.PROPOSED,
-        FactStatus.VALIDATED,
-        FactStatus.REJECTED,
-    ]
+        assert selected(user) == [f"entity-{duration}"]
+        await press(user, "v")
+        await user.should_see("Already reviewed: undo it first")
+        user.find(marker="keyboard-help").click()
+        await user.should_see("Keyboard shortcuts", marker="keyboard-hints")
+    duration_entity = world.facts.entity(DEMO, duration)
+    assert duration_entity is not None
+    assert {f.status for f in duration_entity.facts} == {FactStatus.VALIDATED}
+    assert status(world, buyer) is FactStatus.PROPOSED
 
 
 async def test_a_new_run_shows_the_banner(make_ui: MakeUi, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -470,6 +598,154 @@ async def test_a_new_run_shows_the_banner(make_ui: MakeUi, monkeypatch: pytest.M
         user.find(marker="refresh").click()
         await user.should_see("Lot 2", marker="entity-label")
         await user.should_not_see(t("facts.new_facts"))
+
+
+ARCHITECTURE = ProjectName("archi")
+
+
+@dataclass
+class Archi:
+    issue: int
+    server: int
+    level: int
+    evidence: list[int]
+    fragments: list[int]
+    documents: int
+
+
+def seed_architecture(world: UiWorld) -> Archi:
+    """An architecture project: an end-of-life finding concerning a server, and a
+    service level."""
+    (world.root / "archi" / "files").mkdir(parents=True, exist_ok=True)
+    added = world.store.add(ARCHITECTURE, DocumentFileName("dat.docx"), NOW)
+    texts_ = ["srv-web-01 runs CentOS 7.", "CentOS 7 is out of support.", "Availability 99.9 %."]
+    content = [Fragment(i, text, ("Servers",), (i + 1,), ()) for i, text in enumerate(texts_)]
+    world.store.complete(ARCHITECTURE, added.id, content, "{}")
+    fragments = [
+        s.id for s in world.store.fragments(ARCHITECTURE, added.id, FragmentFilter(), 0, 50)
+    ]
+
+    def fact(key: str, attribute: str, value: object, fragment: int) -> ProposedFactLine:
+        return ProposedFactLine(EntityRef(key=key), attribute, value, fragment)  # type: ignore[arg-type]
+
+    result = world.propose.execute(
+        ARCHITECTURE,
+        "architecture",
+        Proposal(
+            entities=(
+                ProposedEntity("eol", "issue", "CentOS 7 end of life"),
+                ProposedEntity("srv", "server", "srv-web-01"),
+                ProposedEntity("sla", "service_level", "Availability"),
+            ),
+            facts=(
+                fact("eol", "kind", "end_of_life", fragments[1]),
+                fact("eol", "summary", "srv-web-01 runs an unsupported OS", fragments[0]),
+                fact("eol", "severity", "error", fragments[1]),
+                fact("eol", "evidence", "srv-web-01 runs CentOS 7", fragments[0]),
+                fact("eol", "evidence", "CentOS 7 is out of support", fragments[1]),
+                fact("eol", "recommendation", "Upgrade to a supported OS", fragments[1]),
+                fact("srv", "hostname", "srv-web-01", fragments[0]),
+                fact("sla", "kind", "availability", fragments[2]),
+            ),
+            relations=(
+                ProposedRelation(
+                    "CONCERNS_SERVER", EntityRef(key="eol"), EntityRef(key="srv"), fragments[0]
+                ),
+            ),
+        ),
+    )
+    issue = result.entity_ids["eol"]
+    evidence = [
+        f.id
+        for f in world.facts.entity(ARCHITECTURE, issue).facts  # type: ignore[union-attr]
+        if f.attribute == "evidence"
+    ]
+    return Archi(
+        issue,
+        result.entity_ids["srv"],
+        result.entity_ids["sla"],
+        evidence,
+        fragments,
+        added.id,
+    )
+
+
+async def test_a_finding_card_reads_like_a_finding(make_ui: MakeUi) -> None:
+    world = make_ui()
+    archi = seed_architecture(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/archi/facts")
+        await user.should_see("srv-web-01 runs an unsupported OS", marker="finding-summary")
+        [severity] = user.find(marker="finding-severity").elements
+        assert isinstance(severity, ui.badge)
+        assert (severity.text, severity.props["color"]) == ("error", "negative")
+        assert texts(user, "finding-kind") == ["end of life"]
+        assert tooltips(user, "finding-kind") == ["end_of_life"]
+        assert texts(user, "finding-text") == ["Upgrade to a supported OS"]
+        assert texts(user, "evidence-text") == [
+            "srv-web-01 runs CentOS 7",
+            "CentOS 7 is out of support",
+        ]
+        sources = [
+            {e.text for e in user.find(marker=f"source fact-{i}").elements} for i in archi.evidence
+        ]  # once on the card, once in its details
+        assert sources == [{"dat.docx, p. 1"}, {"dat.docx, p. 2"}]
+        concerns = user.find(marker="concern").elements
+        assert [e.text for e in concerns] == ["srv-web-01"]
+        assert tooltips(user, "concern") == ["CONCERNS SERVER"]
+        # per-fact actions only in the details
+        [details] = user.find(marker=f"finding-details entity-{archi.issue}").elements
+        assert isinstance(details, ui.expansion)
+        assert details.value is False
+        names = [e.text for e in sorted(user.find(marker="type-name").elements, key=lambda e: e.id)]
+        assert names == ["All types", "Findings", "server", "service level"]
+        assert tooltips(user, "type-service_level") == [
+            "service_level: 1 proposed / 0 validated / 0 rejected"
+        ]
+        user.find(marker=f"source fact-{archi.evidence[1]}").click()
+        await user.should_see(marker="source-document")
+        assert texts(user, "source-pages") == ["p. 2"]
+
+
+async def test_confirm_reject_and_undo_a_finding(make_ui: MakeUi) -> None:
+    world = make_ui()
+    archi = seed_architecture(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/archi/facts")
+        await user.should_see(marker=f"validate-entity entity-{archi.issue}")
+        user.find(marker=f"validate-entity entity-{archi.issue}").click()
+        await until(lambda: count(user, f"undo-entity entity-{archi.issue}") == 1, user)
+        issue = world.facts.entity(ARCHITECTURE, archi.issue)
+        assert issue is not None
+        assert {f.status for f in issue.facts} == {FactStatus.VALIDATED}
+        [concerns] = world.facts.relations_of(ARCHITECTURE, archi.issue)
+        assert concerns.status is FactStatus.VALIDATED
+        assert badge(user, f"entity-status entity-{archi.issue}") == "validated"
+
+        user.find(marker=f"undo-entity entity-{archi.issue}").click()
+        await until(lambda: count(user, f"reject-entity entity-{archi.issue}") == 1, user)
+        assert world.facts.relations_of(ARCHITECTURE, archi.issue)[0].status is (
+            FactStatus.PROPOSED
+        )
+        user.find(marker=f"reject-entity entity-{archi.issue}").click()
+        await user.should_see(marker="reject-note")
+        user.find(marker="reject-note").type("supported until 2027")
+        user.find(marker="confirm-reject").click()
+        await until(lambda: badge(user, f"entity-status entity-{archi.issue}") == "rejected", user)
+        issue = world.facts.entity(ARCHITECTURE, archi.issue)
+        assert issue is not None
+        assert issue.entity.status is FactStatus.REJECTED
+        # Show details: today's per-fact actions
+        [evidence, *_] = archi.evidence
+        assert count(user, f"undo-fact fact-{evidence}") == 1
+        user.find(marker=f"undo-fact fact-{evidence}").click()
+        await until(lambda: status_of(world, evidence) is FactStatus.PROPOSED, user)
+
+
+def status_of(world: UiWorld, fact_id: int) -> FactStatus:
+    fact = world.facts.fact(ARCHITECTURE, fact_id)
+    assert fact is not None
+    return fact.status
 
 
 def test_highlighted() -> None:

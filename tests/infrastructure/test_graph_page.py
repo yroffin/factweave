@@ -8,12 +8,12 @@ import pytest
 from conftest import UiWorld
 from nicegui import ui
 from nicegui.testing import User, user_simulation
-from test_facts_page import DEMO, Vigy, count, seed, texts, until
+from test_facts_page import DEMO, Vigy, document, seed, texts, until
 
 import factweave.application.graph as graph_use_cases
 from factweave.domain.facts import EntityRef, Proposal, ProposedEntity, ProposedFactLine
 from factweave.domain.graph import GraphEdge, GraphNode, select_view
-from factweave.infrastructure.web.graph_page import chart_options
+from factweave.infrastructure.web.graph_page import chart_options, short_caption
 from factweave.infrastructure.web.i18n import t
 
 pytestmark = pytest.mark.anyio
@@ -77,12 +77,26 @@ def click_node(user: User, caption: str) -> None:
     )
 
 
-async def test_the_project_page_links_to_the_graph(make_ui: MakeUi) -> None:
+DEFAULT = ["Duration mismatch", "Missing DPGF", "Vigy"]
+"""The issues, and the consultation one step from the Duration mismatch."""
+
+
+def checked_types(user: User) -> list[str]:
+    return sorted(
+        m.removeprefix("type-")
+        for box in user.find(marker="type-filter").elements
+        if isinstance(box, ui.checkbox) and box.value
+        for m in box._markers
+        if m.startswith("type-") and m != "type-filter"
+    )
+
+
+async def test_the_graph_tab_opens_the_graph(make_ui: MakeUi) -> None:
     world = make_ui()
     seed(world)
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo")
-        user.find(marker="graph-link").click()
+        user.find(marker="tab-graph").click()
         await user.should_see("Graph of demo")
 
 
@@ -93,7 +107,9 @@ async def test_unknown_project(make_ui: MakeUi) -> None:
         await user.should_see("Project missing not found", marker="not-found")
 
 
-async def test_issues_and_alerts_by_default_then_mission_elements(make_ui: MakeUi) -> None:
+async def test_the_findings_and_their_neighbours_by_default_then_everything(
+    make_ui: MakeUi,
+) -> None:
     world = make_ui()
     vigy = seed(world)
     with_missions(world, vigy)
@@ -103,31 +119,71 @@ async def test_issues_and_alerts_by_default_then_mission_elements(make_ui: MakeU
         [text] = texts(user, "graph-info")
         assert text.startswith("Rebuilt ")
         assert text.endswith(f" · {info.nodes} nodes · {info.edges} edges")
-        assert sorted(drawn(user)) == ["Duration mismatch", "Missing DPGF"]
-        for kind in ("consultation", "criterion", "issue", "lot", "mission_element", "Alert"):
-            assert count(user, f"type-{kind}") == 1
-        user.find(marker="type-mission_element").click()
+        await until(lambda: sorted(drawn(user)) == DEFAULT, user)
+        assert links(user) == ["HAS_ISSUE"]
+        kinds = ["Alert", "consultation", "criterion", "issue", "lot", "mission_element"]
+        assert checked_types(user) == kinds
+        [mission] = user.find(marker="type-mission_element").elements
+        assert isinstance(mission, ui.checkbox)
+        assert mission.text == "mission element"
+        user.find(marker="show-everything").click()
         await until(lambda: "OPC (CCTP)" in drawn(user), user)
-        assert sorted(drawn(user)) == ["Duration mismatch", "Missing DPGF", "OPC (CCTP)"]
-        user.find(marker="type-consultation").click()
-        await until(lambda: "Vigy" in drawn(user), user)
-        assert links(user) == ["HAS_ISSUE"]  # the DPGF issue and OPC are not linked
+        assert sorted(drawn(user)) == [
+            "Duration mismatch",
+            "Lot 1",
+            "Missing DPGF",
+            "OPC (CCTP)",
+            "Price",
+            "Technical value",
+            "Vigy",
+        ]
+        user.find(marker="type-mission_element").click()  # unchecked
+        await until(lambda: "OPC (CCTP)" not in drawn(user), user)
         user.find(marker="show-sources").click()
         await until(lambda: "rc.pdf" in drawn(user), user)
         assert {"rc.pdf", "cctp.pdf"} <= set(drawn(user))
         assert "PART_OF" in links(user) and "SOURCED_FROM" in links(user)
+        user.find(marker="show-sources").click()
+        user.find(marker="show-findings").click()
+        await until(lambda: sorted(drawn(user)) == DEFAULT, user)
+        assert checked_types(user) == kinds
 
 
-async def test_clicking_a_node_opens_its_facts(make_ui: MakeUi) -> None:
+async def test_a_project_without_finding_opens_on_every_type(make_ui: MakeUi) -> None:
+    world = make_ui()
+    _, rc = document(world, "rc.pdf", ["Lot 1 : MOE"])
+    world.propose.execute(
+        DEMO,
+        "tender",
+        Proposal(
+            entities=(ProposedEntity("lot", "lot", "Lot 1"),),
+            facts=(
+                ProposedFactLine(EntityRef(key="lot"), "number", "1", rc[0]),
+                ProposedFactLine(EntityRef(key="lot"), "title", "MOE", rc[0]),
+            ),
+        ),
+    )
+    async with user_simulation(root=world.shell.render) as user:
+        await open_graph(user)
+        await until(lambda: drawn(user) == ["Lot 1"], user)
+        await user.should_not_see(marker="show-findings")
+
+
+async def test_clicking_a_node_opens_its_facts_and_enables_the_depth(make_ui: MakeUi) -> None:
     world = make_ui()
     vigy = seed(world)
     opc = with_missions(world, vigy)
     async with user_simulation(root=world.shell.render) as user:
         await open_graph(user)
-        user.find(marker="type-mission_element").click()
+        await user.should_see("Click an element to see its links", marker="graph-hint")
+        [depth] = user.find(marker="depth").elements
+        assert not depth.enabled
+        user.find(marker="show-everything").click()
         await until(lambda: "OPC (CCTP)" in drawn(user), user)
         click_node(user, "OPC (CCTP)")
         await user.should_see("OPC (CCTP)", marker="node-title")
+        await user.should_not_see(marker="graph-hint")
+        assert depth.enabled
         assert texts(user, "node-attribute") == ["code", "included"]
         assert texts(user, "node-value") == ["OPC", "false"]
         [link] = user.find(marker="node-facts-link").elements
@@ -139,7 +195,7 @@ async def test_clicking_a_node_opens_its_facts(make_ui: MakeUi) -> None:
         user.find(marker=f"node-source {first}").click()
         await user.should_see("Durée de la mission : 12 mois.")
         user.find(marker="node-facts-link").click()
-        await user.should_see("Facts of demo")
+        await user.should_see(marker="review-title")
 
 
 async def test_alerts_of_a_node_and_depth_around_it(make_ui: MakeUi) -> None:
@@ -148,20 +204,22 @@ async def test_alerts_of_a_node_and_depth_around_it(make_ui: MakeUi) -> None:
     world.run_checks.execute(DEMO)  # execution_duration 12 or 10 months: one warning
     async with user_simulation(root=world.shell.render) as user:
         await open_graph(user)
-        assert sorted(drawn(user)) == [
-            "Duration mismatch",
-            "Missing DPGF",
-            "conflicting_values",
-        ]
-        user.find(marker="type-consultation").click()
-        await until(lambda: "Vigy" in drawn(user), user)
+        await until(lambda: sorted(drawn(user)) == DEFAULT, user)  # the alert: 2 steps
+        user.find(marker="show-everything").click()
+        await until(lambda: "conflicting_values" in drawn(user), user)
         click_node(user, "Vigy")
         await user.should_see("Vigy", marker="node-title")
         [alert] = texts(user, "node-alert")
         assert alert.startswith("warning · Vigy (consultation), execution_duration")
         user.find(marker="depth").elements.pop().set_value(1)
         await until(lambda: "Missing DPGF" not in drawn(user), user)
-        assert sorted(drawn(user)) == ["Duration mismatch", "Vigy", "conflicting_values"]
+        assert sorted(drawn(user)) == [
+            "Duration mismatch",
+            "Lot 1",
+            "Price",
+            "Vigy",
+            "conflicting_values",
+        ]
         user.find(marker="flagged-only").click()
         await until(lambda: "Duration mismatch" not in drawn(user), user)
         assert sorted(drawn(user)) == ["Vigy", "conflicting_values"]
@@ -172,6 +230,11 @@ async def test_query_box_examples_results_and_view(make_ui: MakeUi) -> None:
     seed(world)
     async with user_simulation(root=world.shell.render) as user:
         await open_graph(user)
+        [panel] = user.find(marker="query-panel").elements
+        assert isinstance(panel, ui.expansion)
+        assert panel.value is False
+        assert panel.text == "Advanced query (Cypher)"
+        panel.open()
         user.find(marker="example-3").click()
         [box] = user.find(marker="graph-query").elements
         assert isinstance(box, ui.textarea)
@@ -190,7 +253,7 @@ async def test_query_box_examples_results_and_view(make_ui: MakeUi) -> None:
         await until(lambda: sorted(drawn(user)) == ["Duration mismatch", "Vigy"], user)
         assert links(user) == ["HAS_ISSUE"]
         user.find(marker="back-to-filters").click()
-        await until(lambda: "Vigy" not in drawn(user), user)
+        await until(lambda: sorted(drawn(user)) == DEFAULT, user)
         box.set_value("CREATE (:X)")
         user.find(marker="run-query").click()
         await user.should_see(t("errors.GraphReadOnlyError"), marker="query-error")
@@ -205,8 +268,43 @@ async def test_too_many_nodes_asks_to_filter(
     seed(world)
     async with user_simulation(root=world.shell.render) as user:
         await open_graph(user)
-        await user.should_see("2 nodes match: more than 300. Filter first.")
+        await user.should_see("3 nodes match: more than 300. Filter first.")
         assert drawn(user) == []
+
+
+def entity_node(number: int, entity_type: str, label: str) -> GraphNode:
+    return GraphNode(f"entity:{number}", ("Entity",), {"type": entity_type, "label": label})
+
+
+def test_long_captions_are_cut_and_whole_on_hover() -> None:
+    caption = "A very long caption of more than thirty characters <b>{x}</b>"
+    options = chart_options(
+        [GraphNode("entity:1", ("Entity",), {"type": "issue", "label": caption})], []
+    )
+    [item] = options["series"][0]["data"]
+    assert item["name"] == "A very long caption of more t\u2026"
+    assert len(item["name"]) == 30
+    assert item["tooltip"]["formatter"] == (
+        "A very long caption of more than thirty characters &lt;b&gt;&#123;x&#125;&lt;/b&gt;"
+    )
+    assert short_caption("short") == "short"
+
+
+def test_the_legend_is_not_paginated_and_crowded_graphs_hide_overlapping_captions() -> None:
+    few = [
+        GraphNode(f"entity:{i}", ("Entity",), {"type": f"type{i}", "label": f"n{i}"})
+        for i in range(8)
+    ]
+    options = chart_options(few, [])
+    [legend] = options["legend"]
+    assert legend["type"] == "plain"
+    assert "labelLayout" not in options["series"][0]
+    assert options["series"][0]["top"] > 24  # two lines of legend above the drawing
+    many = [
+        GraphNode(f"entity:{i}", ("Entity",), {"type": "server", "label": f"n{i}"})
+        for i in range(61)
+    ]
+    assert chart_options(many, [])["series"][0]["labelLayout"] == {"hideOverlap": True}
 
 
 def test_chart_nodes_are_identified_by_key_and_no_empty_series() -> None:

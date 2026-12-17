@@ -3,8 +3,15 @@
 from dataclasses import dataclass
 
 from factweave.application.locks import ProjectLocks
+from factweave.domain.checks import AlertStore, SeverityCounts
 from factweave.domain.documents import DocumentStatus, DocumentStore
-from factweave.domain.facts import FactStore, ProfileBinding, ProfileLockedError
+from factweave.domain.facts import (
+    FactStore,
+    ProfileBinding,
+    ProfileLockedError,
+    ReviewProgress,
+    Run,
+)
 from factweave.domain.graph import GraphStore
 from factweave.domain.profiles import ProfileRepository
 from factweave.domain.projects import (
@@ -45,6 +52,53 @@ class ListProjectSummaries:
             ProjectSummary(name, self._facts.bound_profile(name))
             for name in sorted(self._repository.list_names())
         ]
+
+
+@dataclass(frozen=True)
+class DocumentCounts:
+    """The documents of a project by status."""
+
+    imported: int = 0
+    importing: int = 0
+    failed: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.imported + self.importing + self.failed
+
+
+@dataclass(frozen=True)
+class ProjectStatus:
+    """Where a project stands: what its overview, tabs and home card show."""
+
+    documents: DocumentCounts
+    latest_run: Run | None
+    """The last facts_propose call; None before any analysis."""
+    review: ReviewProgress
+    alerts: SeverityCounts
+
+
+class ReadProjectStatus:
+    """Documents, last analysis, review progress and open alerts of a project."""
+
+    def __init__(self, documents: DocumentStore, facts: FactStore, alerts: AlertStore) -> None:
+        self._documents = documents
+        self._facts = facts
+        self._alerts = alerts
+
+    def execute(self, project: ProjectName) -> ProjectStatus:
+        statuses = [document.status for document in self._documents.list(project)]
+        runs = self._facts.runs(project)
+        return ProjectStatus(
+            DocumentCounts(
+                statuses.count(DocumentStatus.IMPORTED),
+                statuses.count(DocumentStatus.IMPORTING),
+                statuses.count(DocumentStatus.FAILED),
+            ),
+            runs[-1] if runs else None,
+            self._facts.review_progress(project),
+            self._alerts.counts(project),
+        )
 
 
 class CreateProject:

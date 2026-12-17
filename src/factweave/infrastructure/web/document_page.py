@@ -14,7 +14,6 @@ from factweave.application.docling import (
     ReadDoclingJson,
 )
 from factweave.application.documents import GetDocument, OpenProject
-from factweave.application.projects import ReadProjectProfile
 from factweave.application.reading import (
     DEFAULT_FRAGMENTS_PER_READ,
     FragmentView,
@@ -31,8 +30,8 @@ from factweave.domain.documents import (
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration
 from factweave.infrastructure.web.i18n import error_text, t, tn
-from factweave.infrastructure.web.profile_page import profile_badge
-from factweave.infrastructure.web.theme import back_link, card, page_column, status_pill
+from factweave.infrastructure.web.project_header import ProjectHeader, Tab, breadcrumb
+from factweave.infrastructure.web.theme import card, page_column, status_pill
 
 RENDERED = "rendered"
 SOURCE = "source"
@@ -79,7 +78,6 @@ class DocumentPageUseCases:
     read_docling_json: ReadDoclingJson
     read_docling_items: ReadDoclingItems
     locate_fragment: LocateFragment
-    read_project_profile: ReadProjectProfile
 
 
 def _json_viewer(text: str) -> ui.json_editor:
@@ -103,20 +101,21 @@ class _View:
 class DocumentPage:
     """Renders /projects/<name>/documents/<id>; one instance serves every client."""
 
-    def __init__(self, use_cases: DocumentPageUseCases) -> None:
+    def __init__(self, use_cases: DocumentPageUseCases, header: ProjectHeader) -> None:
         self._use_cases = use_cases
+        self._project_header = header
 
     def render(self, name: str, document_id: str, fragment: str = "") -> None:
         """`fragment` (query parameter): id of a fragment to show first, highlighted."""
         with page_column("max-w-screen-xl"):
-            back_link(f"← {name}", f"/projects/{name}")
             try:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
+                breadcrumb()
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
-            profile_badge(self._use_cases.read_project_profile, project)
+            self._project_header.render(project, Tab.DOCUMENTS)
             if not document_id.isdigit():
                 with card("w-full p-6"):
                     ui.label(t("errors.DocumentNotFoundError", document_id=document_id)).classes(

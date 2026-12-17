@@ -1,4 +1,5 @@
-"""Project page: documents of a project, upload, deletion (spec: docs/specs/ui.md)."""
+"""Documents tab of a project: upload and document list (spec: docs/specs/ui.md,
+Documents)."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -15,9 +16,7 @@ from factweave.application.documents import (
     ReimportDocument,
     UploadDocument,
 )
-from factweave.application.profiles import ListProfiles
 from factweave.application.progress import ImportProgressBoard
-from factweave.application.projects import ChooseProfile, DeleteProject, ReadProjectProfile
 from factweave.domain.documents import (
     Document,
     DocumentAlreadyExistsError,
@@ -30,13 +29,11 @@ from factweave.domain.documents import (
     FileTooLargeError,
     InvalidDocumentNameError,
 )
-from factweave.domain.facts import ProfileLockedError
-from factweave.domain.profiles import ProfileNotFoundError
-from factweave.domain.projects import ProjectImportingError, ProjectName, ProjectNotFoundError
+from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration, format_progress
 from factweave.infrastructure.web.i18n import error_text, t, tn
-from factweave.infrastructure.web.profile_page import profile_badge, profile_choice
-from factweave.infrastructure.web.theme import back_link, card, page_column, status_pill
+from factweave.infrastructure.web.project_header import ProjectHeader, Tab, breadcrumb
+from factweave.infrastructure.web.theme import card, page_column, status_pill
 
 REFRESH_SECONDS = 1.0
 
@@ -86,66 +83,43 @@ def _rejected_files(args: object) -> list[_RejectedFile]:
 
 
 @dataclass(frozen=True)
-class ProjectPageUseCases:
+class DocumentsPageUseCases:
     open_project: OpenProject
     list_documents: ListDocuments
     upload_document: UploadDocument
     import_document: ImportDocument
     reimport_document: ReimportDocument
     delete_document: DeleteDocument
-    delete_project: DeleteProject
     import_progress: ImportProgressBoard
-    read_project_profile: ReadProjectProfile
-    choose_profile: ChooseProfile
-    list_profiles: ListProfiles
 
 
-class ProjectPage:
-    """Renders /projects/<name>; one instance serves every client."""
+class DocumentsPage:
+    """Renders /projects/<name>/documents; one instance serves every client."""
 
-    def __init__(self, use_cases: ProjectPageUseCases, max_upload_mb: int) -> None:
+    def __init__(
+        self, use_cases: DocumentsPageUseCases, header: ProjectHeader, max_upload_mb: int
+    ) -> None:
         self._open_project = use_cases.open_project
         self._list_documents = use_cases.list_documents
         self._upload_document = use_cases.upload_document
         self._import_document = use_cases.import_document
         self._reimport_document = use_cases.reimport_document
         self._delete_document = use_cases.delete_document
-        self._delete_project = use_cases.delete_project
         self._import_progress = use_cases.import_progress
-        self._read_project_profile = use_cases.read_project_profile
-        self._choose_profile = use_cases.choose_profile
-        self._list_profiles = use_cases.list_profiles
+        self._header = header
         self._max_upload_mb = max_upload_mb
 
     def render(self, name: str) -> None:
         with page_column("max-w-4xl") as page:
-            back_link(t("common.back_to_projects"), "/")
             try:
                 project = self._open_project.execute(name)
             except ProjectNotFoundError as error:
+                breadcrumb()
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
-            with ui.row().classes("w-full items-center justify-between gap-4"):
-                ui.label(str(project)).classes(
-                    "text-2xl font-semibold tracking-tight text-slate-900"
-                )
-                with ui.row().classes("items-center gap-2"):
-                    ui.link(t("common.facts"), f"/projects/{project}/facts").classes(
-                        "inline-flex items-center px-4 py-2 rounded-lg bg-indigo-600 text-white "
-                        "text-sm font-medium hover:bg-indigo-700 no-underline transition-colors"
-                    ).mark("facts-link")
-                    ui.link(t("common.graph"), f"/projects/{project}/graph").classes(
-                        "inline-flex items-center px-4 py-2 rounded-lg border border-indigo-200 "
-                        "text-indigo-700 text-sm font-medium hover:bg-indigo-50 no-underline "
-                        "transition-colors"
-                    ).mark("graph-link")
-                    ui.button(
-                        t("project.delete_project"),
-                        icon="delete_outline",
-                        on_click=lambda: self._confirm_project_deletion(page, project),
-                    ).props("outline no-caps color=negative").mark("delete-project")
-            self._profile_section(project)
+            refresh_tabs = self._header.render(project, Tab.DOCUMENTS)
+            upload_box = ui.column().classes("w-full gap-2")
             with card("w-full p-0 overflow-hidden"):
                 with ui.row().classes(
                     "w-full items-center justify-between px-4 py-3 bg-slate-50 border-b "
@@ -166,6 +140,7 @@ class ProjectPage:
                     last_snapshot = self._fill_documents(
                         project, documents, reimport, delete, current
                     )
+                    refresh_tabs()
 
             def start_import(document: Document) -> None:
                 background_tasks.create(
@@ -208,8 +183,7 @@ class ProjectPage:
             last_snapshot = self._fill_documents(
                 project, documents, reimport, delete, self._rows(project)
             )
-            with card("w-full p-5 gap-3"):
-                ui.label(t("project.upload_title")).classes("text-sm font-semibold text-slate-700")
+            with upload_box:
                 upload_order = asyncio.Lock()
                 refusals = ui.column().classes("w-full gap-1").mark("upload-errors")
 
@@ -267,7 +241,6 @@ class ProjectPage:
 
                 upload = (
                     ui.upload(
-                        label=t("project.upload_label"),
                         multiple=True,
                         auto_upload=True,
                         max_file_size=self._max_upload_mb * 1024 * 1024,
@@ -275,10 +248,29 @@ class ProjectPage:
                     )
                     .on("rejected", on_rejected, js_handler=_REJECTED_JS)
                     .on("added", on_added, js_handler=_ADDED_JS)
-                    .props("flat bordered")
-                    .classes("w-full")
+                    .props("flat")
+                    .classes("w-full fw-drop-zone")
                     .mark("upload")
                 )
+                # The header is the drop zone: the whole control takes dropped files, and
+                # the add trigger (Quasar's file input, over the whole header) opens the
+                # picker on a click. Quasar's own header (0.0B / 0.00%) is replaced.
+                with (
+                    upload.add_slot("header"),
+                    ui.column()
+                    .classes(
+                        "relative w-full items-center gap-1 py-6 cursor-pointer text-slate-500 "
+                        "hover:text-indigo-600"
+                    )
+                    .mark("drop-zone"),
+                ):
+                    ui.element("q-uploader-add-trigger")
+                    ui.icon("upload_file", size="lg").classes("text-indigo-400")
+                    ui.label(t("documents.drop")).classes("text-sm font-medium")
+                    ui.label(t("documents.max_size", max_mb=self._max_upload_mb)).classes(
+                        "text-xs text-slate-400"
+                    ).mark("max-size")
+                refusals.move(upload_box)
                 # Cleared once the whole batch is sent; never after one file, which would
                 # abort the others.
                 upload.on("finish", upload.reset, args=[])
@@ -331,108 +323,45 @@ class ProjectPage:
                             ).mark("document-link")
                         else:
                             ui.label(str(document.file_name)).classes("font-medium text-slate-900")
-                        status_pill(document.status.value, f"status-{document.status.value}")
+                        pill = status_pill(document.status.value, f"status-{document.status.value}")
+                        durations = document.durations
+                        if document.status is DocumentStatus.IMPORTED and durations is not None:
+                            with pill:
+                                ui.tooltip(
+                                    t(
+                                        "document.converted_in",
+                                        duration=format_duration(durations.converted_seconds),
+                                    )
+                                ).mark("import-duration")
                         if row.stage is not None:
                             ui.label(row.stage).classes("text-xs text-slate-500").mark(
                                 "import-stage"
                             )
                         if document.status is DocumentStatus.IMPORTED:
-                            facts = tn("counts.fragments", document.fragment_count)
-                            if document.durations is not None:
-                                facts += (
-                                    f" · {format_duration(document.durations.converted_seconds)}"
-                                )
-                            ui.label(facts).classes("text-xs text-slate-500 tabular-nums").mark(
-                                "fragment-count"
-                            )
+                            ui.label(tn("counts.passages", document.fragment_count)).classes(
+                                "text-xs text-slate-500 tabular-nums"
+                            ).mark("fragment-count")
                         if document.error:
                             ui.label(document.error).classes("text-xs text-negative").mark(
                                 "document-error"
                             )
                     if document.status is not DocumentStatus.IMPORTING:
-                        with ui.row().classes("items-center gap-1 shrink-0"):
-                            ui.button(
-                                t("project.reimport"),
-                                icon="refresh",
-                                on_click=partial(reimport, document.id),
-                            ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
-                                "reimport"
+                        with (
+                            ui.button(icon="more_horiz")
+                            .props(
+                                f'flat dense round size=sm aria-label="{t("documents.actions")}"'
                             )
-                            ui.button(
-                                t("common.delete"),
-                                icon="delete_outline",
-                                on_click=partial(delete, document),
-                            ).props("flat dense no-caps size=sm color=negative").mark("delete")
+                            .classes("text-slate-500 shrink-0")
+                            .mark("document-menu"),
+                            ui.menu(),
+                        ):
+                            ui.menu_item(
+                                t("project.reimport"), partial(reimport, document.id)
+                            ).mark("reimport")
+                            ui.menu_item(t("common.delete"), partial(delete, document)).classes(
+                                "text-negative"
+                            ).mark("delete")
         return rows
-
-    def _profile_section(self, project: ProjectName) -> None:
-        """The project's profile, and the select changing it while it has no entity."""
-
-        @ui.refreshable
-        def section() -> None:
-            current = self._read_project_profile.execute(project)
-            with ui.row().classes("w-full items-center gap-4 flex-wrap"):
-                profile_badge(self._read_project_profile, project)
-                ui.space()
-                binding = current.binding
-                select = profile_choice(
-                    self._list_profiles, None if binding is None else binding.name
-                ).classes("w-72")
-                if current.locked:
-                    select.disable()
-                    reason = ProfileLockedError(project, current.entity_count)
-                    ui.label(error_text(reason)).classes("text-xs text-slate-500").mark(
-                        "profile-locked"
-                    )
-
-                def choose() -> None:
-                    chosen = select.value
-                    if not chosen or (binding is not None and binding.name == chosen):
-                        return
-                    try:
-                        self._choose_profile.execute(project, str(chosen))
-                    except (ProfileLockedError, ProfileNotFoundError) as error:
-                        ui.notify(error_text(error), type="negative")
-                    else:
-                        ui.notify(t("profile.chosen", profile=chosen), type="positive")
-                    section.refresh()
-
-                select.on_value_change(choose)
-
-        section()
-
-    async def _confirm_project_deletion(self, page: ui.column, project: ProjectName) -> None:
-        with page, ui.dialog() as dialog, card("p-5 gap-3 min-w-80"):
-            ui.label(t("project.delete_project_title", project=project)).classes(
-                "text-lg font-semibold text-slate-900"
-            )
-            ui.label(t("project.delete_project_text")).classes("text-sm text-slate-600")
-            typed = (
-                ui.input(t("common.project_name"))
-                .props("outlined dense")
-                .classes("w-full")
-                .mark("confirm-name")
-            )
-            with ui.row().classes("w-full justify-end gap-2 pt-2"):
-                ui.button(t("common.cancel"), on_click=lambda: dialog.submit(False)).props(
-                    "flat no-caps"
-                ).mark("cancel-delete")
-                ui.button(t("common.delete"), on_click=lambda: dialog.submit(True)).props(
-                    "unelevated no-caps color=negative"
-                ).mark("confirm-delete").bind_enabled_from(
-                    typed, "value", backward=lambda value: value == str(project)
-                )
-        confirmed = await dialog
-        dialog.delete()
-        if not confirmed:
-            return
-        try:
-            await run.io_bound(self._delete_project.execute, str(project))
-        except (ProjectNotFoundError, ProjectImportingError) as error:
-            ui.notify(error_text(error), type="negative")
-            return
-        ui.notify(t("project.deleted", project=project))
-        ui.navigate.to("/")
 
 
 async def _confirm(page: ui.column, title: str, text: str) -> bool:

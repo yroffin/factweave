@@ -106,6 +106,17 @@ class StoredFragment:
 
 
 @dataclass(frozen=True)
+class FragmentSource:
+    """Where a cited fragment comes from, as a reviewer reads it: its document and
+    pages."""
+
+    fragment_id: int
+    document_id: int
+    document_name: str
+    pages: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class FragmentLocation:
     """Where a fragment sits in its document, without its text."""
 
@@ -361,6 +372,13 @@ class DocumentStore(Protocol):
     ) -> builtins.list[StoredFragment]:
         """Return the stored fragments among these ids, in any order; unknown ids are
         left out."""
+        ...
+
+    def fragment_sources(
+        self, project: ProjectName, fragment_ids: Sequence[int]
+    ) -> builtins.list[FragmentSource]:
+        """Return the document and pages of the fragments among these ids, in any
+        order; unknown ids are left out."""
         ...
 
     def complete(

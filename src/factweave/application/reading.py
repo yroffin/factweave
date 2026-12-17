@@ -1,5 +1,6 @@
 """Use cases reading what docling produced: fragments and outline of a document."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -9,6 +10,7 @@ from factweave.domain.documents import (
     FragmentFilter,
     FragmentNotFoundError,
     FragmentQuery,
+    FragmentSource,
     NoSearchWordError,
     SearchPage,
     StoredFragment,
@@ -252,3 +254,15 @@ class LocateFragment:
 
     def execute(self, project: ProjectName, document_id: int, fragment_id: int) -> int | None:
         return self._store.fragment_offset(project, document_id, fragment_id)
+
+
+class ReadFragmentSources:
+    """The document and pages of cited fragments, as a reviewer reads a source;
+    unknown ids are left out."""
+
+    def __init__(self, store: DocumentStore) -> None:
+        self._store = store
+
+    def execute(self, project: ProjectName, fragment_ids: Iterable[int]) -> list[FragmentSource]:
+        ids = sorted(set(fragment_ids))
+        return self._store.fragment_sources(project, ids) if ids else []

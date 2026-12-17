@@ -32,6 +32,7 @@ from factweave.domain.documents import (
     FragmentFilter,
     FragmentLocation,
     FragmentQuery,
+    FragmentSource,
     ImportDurations,
     SearchHit,
     SearchPage,
@@ -51,6 +52,8 @@ from factweave.domain.facts import (
     ProposalResult,
     Relation,
     Review,
+    ReviewCounts,
+    ReviewProgress,
     Run,
     RunInfo,
     StatusChange,
@@ -212,6 +215,18 @@ class InMemoryDocumentStore:
         return [
             stored
             for (owner, _), fragments in self.stored_fragments.items()
+            if owner == project
+            for stored in fragments
+            if stored.id in fragment_ids
+        ]
+
+    def fragment_sources(
+        self, project: ProjectName, fragment_ids: Sequence[int]
+    ) -> list[FragmentSource]:
+        names = {d.id: str(d.file_name) for d in self.documents.get(project, [])}
+        return [
+            FragmentSource(stored.id, document_id, names[document_id], stored.fragment.pages)
+            for (owner, document_id), fragments in self.stored_fragments.items()
             if owner == project
             for stored in fragments
             if stored.id in fragment_ids
@@ -671,6 +686,16 @@ class InMemoryFactStore:
         return [
             Run(index + 1, run) for index, (p, run) in enumerate(self.runs_written) if p == project
         ]
+
+    def review_progress(self, project: ProjectName) -> ReviewProgress:
+        stored = self.stored.get(project, [])
+        facts = [f.status for item in stored for f in item.facts]
+        relations = [r.status for item in stored for r in item.relations]
+
+        def counts(statuses: list[FactStatus]) -> ReviewCounts:
+            return ReviewCounts(*(statuses.count(s) for s in FactStatus))
+
+        return ReviewProgress(counts(facts), counts(relations))
 
 
 class FakeCheckRunner:

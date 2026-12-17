@@ -1,12 +1,19 @@
 """Home page: project list and project creation (spec: docs/specs/ui.md)."""
 
+from functools import partial
+
 from nicegui import ui
 
 from factweave.application.profiles import ListProfiles
-from factweave.application.projects import CreateProject, ListProjects
+from factweave.application.projects import (
+    CreateProject,
+    ListProjects,
+    ReadProjectProfile,
+    ReadProjectStatus,
+)
 from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import InvalidProjectNameError, ProjectAlreadyExistsError
-from factweave.infrastructure.web.i18n import error_text, t
+from factweave.infrastructure.web.i18n import error_text, t, tn
 from factweave.infrastructure.web.profile_page import profile_choice
 from factweave.infrastructure.web.theme import card, page_column
 
@@ -19,10 +26,14 @@ class HomePage:
         list_projects: ListProjects,
         create_project: CreateProject,
         list_profiles: ListProfiles,
+        read_project_status: ReadProjectStatus,
+        read_project_profile: ReadProjectProfile,
     ) -> None:
         self._list_projects = list_projects
         self._create_project = create_project
         self._list_profiles = list_profiles
+        self._read_project_status = read_project_status
+        self._read_project_profile = read_project_profile
 
     def render(self) -> None:
         with page_column("max-w-3xl"):
@@ -63,17 +74,39 @@ class HomePage:
                     ui.icon("folder_open", size="lg").classes("text-slate-300")
                     ui.label(t("home.empty")).classes("text-sm text-slate-500")
             for name in names:
+                status = self._read_project_status.execute(name)
+                binding = self._read_project_profile.execute(name).binding
+                alerts = status.alerts
+                target = f"/projects/{name}"
                 with (
-                    card("w-full p-0 hover:border-indigo-300 transition-colors"),
-                    ui.row().classes("w-full items-center justify-between px-4 py-3"),
+                    card("w-full p-0 hover:border-indigo-300 transition-colors cursor-pointer")
+                    .on("click", partial(ui.navigate.to, target))
+                    .mark(f"project-card project-{name}"),
+                    ui.row().classes("w-full items-center justify-between px-4 py-3 no-wrap"),
                 ):
-                    with ui.row().classes("items-center gap-3"):
+                    with ui.row().classes("items-center gap-3 min-w-0"):
                         ui.icon("folder", size="sm").classes("text-indigo-500")
-                        ui.link(str(name), f"/projects/{name}").classes(
-                            "text-base font-medium text-slate-900 hover:text-indigo-600 "
-                            "no-underline"
-                        ).mark("project")
-                    ui.icon("chevron_right", size="xs").classes("text-slate-400")
+                        with ui.column().classes("gap-0.5 min-w-0"):
+                            ui.link(str(name), target).classes(
+                                "text-base font-medium text-slate-900 hover:text-indigo-600 "
+                                "no-underline"
+                            ).mark("project")
+                            ui.label(
+                                t("profile.none")
+                                if binding is None
+                                else f"{binding.name} v{binding.version}"
+                            ).classes("text-xs text-slate-500").mark("project-profile")
+                    with ui.row().classes("items-center gap-4 text-sm text-slate-600 shrink-0"):
+                        ui.label(tn("home.documents", status.documents.total)).mark(
+                            "project-documents"
+                        )
+                        ui.label(tn("home.to_review", status.review.proposed)).mark(
+                            "project-to-review"
+                        )
+                        ui.label(
+                            tn("home.open_alerts", alerts.error + alerts.warning + alerts.info)
+                        ).mark("project-alerts")
+                        ui.icon("chevron_right", size="xs").classes("text-slate-400")
 
     def _submit(
         self, name_input: ui.input, profile_select: ui.select, project_list: ui.column

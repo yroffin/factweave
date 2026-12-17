@@ -4,10 +4,12 @@ import time
 import pytest
 from fakes import (
     FIXED_NOW,
+    InMemoryAlertStore,
     InMemoryDocumentStore,
     InMemoryFactStore,
     InMemoryProfileRepository,
     InMemoryProjectRepository,
+    sample_fragments,
     sample_profile,
 )
 
@@ -16,12 +18,16 @@ from factweave.application.projects import (
     ChooseProfile,
     CreateProject,
     DeleteProject,
+    DocumentCounts,
     ListProjects,
     ListProjectSummaries,
+    ProjectStatus,
     ProjectSummary,
     PurgeDeletedProjects,
     ReadProjectProfile,
+    ReadProjectStatus,
 )
+from factweave.domain.checks import SeverityCounts
 from factweave.domain.documents import DocumentFileName
 from factweave.domain.facts import (
     ProfileBinding,
@@ -29,6 +35,7 @@ from factweave.domain.facts import (
     Proposal,
     ProposalResult,
     ProposedEntity,
+    ReviewProgress,
     RunInfo,
 )
 from factweave.domain.profiles import ProfileNotFoundError
@@ -219,3 +226,29 @@ def test_a_project_lock_makes_others_wait_and_leaves_other_projects_free() -> No
         order.append("released")
     same.join(timeout=5)
     assert order == ["other", "released", "demo"]
+
+
+def test_project_status_counts_documents_runs_review_and_alerts() -> None:
+    documents = InMemoryDocumentStore()
+    facts = InMemoryFactStore()
+    alerts = InMemoryAlertStore()
+    read = ReadProjectStatus(documents, facts, alerts)
+    assert read.execute(DEMO) == ProjectStatus(
+        DocumentCounts(), None, ReviewProgress(), SeverityCounts()
+    )
+    imported = documents.add(DEMO, DocumentFileName("rc.pdf"), FIXED_NOW)
+    documents.complete(DEMO, imported.id, sample_fragments(1), "{}")
+    failed = documents.add(DEMO, DocumentFileName("broken.pdf"), FIXED_NOW)
+    documents.fail(DEMO, failed.id, "bad")
+    documents.add(DEMO, DocumentFileName("held.pdf"), FIXED_NOW)
+    facts.write(
+        DEMO,
+        ProfileBinding("tender", 1),
+        RunInfo(FIXED_NOW),
+        Proposal(entities=(ProposedEntity("a", "lot", "A"),)),
+    )
+    status = read.execute(DEMO)
+    assert status.documents == DocumentCounts(imported=1, importing=1, failed=1)
+    assert status.documents.total == 3
+    assert status.latest_run is not None
+    assert status.latest_run.info.created_at == FIXED_NOW

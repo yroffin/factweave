@@ -23,6 +23,27 @@ _GLOBAL_CSS = """
     border: 1px solid #cbd5e1;
     border-radius: 0.3rem;
 }
+.fw-drop-zone {
+    border: 2px dashed #c7d2fe;
+    border-radius: 0.75rem;
+    background-color: #ffffff;
+    max-height: none;
+}
+.fw-drop-zone .q-uploader__header {
+    background-color: transparent;
+    color: inherit;
+}
+.fw-drop-zone .q-uploader__list {
+    min-height: 0;
+    padding: 0 0.5rem;
+}
+.fw-row-actions {
+    visibility: hidden;
+}
+.fw-row:hover .fw-row-actions,
+.fw-row-selected .fw-row-actions {
+    visibility: visible;
+}
 .q-card--bordered {
     border-color: #e2e8f0;
 }

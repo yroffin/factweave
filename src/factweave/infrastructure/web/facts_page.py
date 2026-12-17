@@ -1,11 +1,11 @@
-"""Facts page: review what the MCP client proposed (spec: docs/specs/ui.md, Facts page).
+"""Review page: review what the AI assistant proposed (spec: docs/specs/ui.md, Review
+page).
 
 The only place where a status changes (ADR 0001).
 """
 
-import json
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 from nicegui import events, run, ui
@@ -18,8 +18,8 @@ from factweave.application.facts import (
     ListFacts,
     ReadFactsOverview,
 )
-from factweave.application.projects import ReadProjectProfile
-from factweave.application.reading import GetFragments
+from factweave.application.projects import ReadProjectStatus
+from factweave.application.reading import GetFragments, ReadFragmentSources
 from factweave.application.review import (
     EntityDecision,
     ResolveConflict,
@@ -29,14 +29,9 @@ from factweave.application.review import (
 )
 from factweave.domain.documents import DocumentStatus
 from factweave.domain.facts import (
-    Agreement,
-    AttributeFacts,
-    AttributeValue,
     EntityAttributes,
-    Fact,
     FactFilter,
     FactStatus,
-    Relation,
 )
 from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
@@ -47,44 +42,46 @@ from factweave.domain.review import (
     ReviewDecision,
     ReviewNotAllowedError,
 )
-from factweave.domain.validation import RawValue
 from factweave.infrastructure.web.i18n import error_text, t, tn
-from factweave.infrastructure.web.profile_page import profile_badge
+from factweave.infrastructure.web.names import display_name
+from factweave.infrastructure.web.project_header import (
+    ProjectHeader,
+    Tab,
+    breadcrumb,
+    tab_path,
+)
+from factweave.infrastructure.web.review_cards import (
+    FINDING_TYPE,
+    CardActions,
+    Item,
+    entity_card,
+    finding_card,
+    format_value,
+)
 from factweave.infrastructure.web.sources import highlighted, show_source, source_panel
-from factweave.infrastructure.web.theme import back_link, card, page_column
+from factweave.infrastructure.web.theme import card, page_column
 
-__all__ = ["FactsPage", "FactsPageUseCases", "checks_summary", "format_value", "highlighted"]
+__all__ = [
+    "FactsPage",
+    "FactsPageUseCases",
+    "checks_summary",
+    "format_value",
+    "highlighted",
+    "review_progress",
+]
 
 ENTITIES_PER_PAGE = 20
 POLL_SECONDS = 5.0
 SELECTED = "bg-indigo-50 text-indigo-700 font-medium"
-SELECTED_FACT = "ring-2 ring-indigo-500 bg-indigo-50/40"
-_STATUS_COLORS = {
-    FactStatus.PROPOSED: "grey",
-    FactStatus.VALIDATED: "positive",
-    FactStatus.REJECTED: "negative",
-}
+SELECTED_FACT = "ring-2 ring-indigo-500 bg-indigo-50/40 fw-row-selected"
 _REVIEW_ERRORS = (
     ReviewNotAllowedError,
     FactNotFoundError,
     RelationNotFoundError,
     EntityNotFoundError,
 )
-
-
-def format_value(value: RawValue, unit: str | None) -> str:
-    """A fact value as the page shows it, followed by its unit."""
-    if isinstance(value, bool):
-        text = "true" if value else "false"
-    elif isinstance(value, str):
-        text = value
-    elif isinstance(value, list):
-        text = ", ".join(str(item) for item in value)
-    elif isinstance(value, float) and value.is_integer():
-        text = str(int(value))
-    else:
-        text = json.dumps(value, ensure_ascii=False)
-    return f"{text} {unit}" if unit else text
+_EVERYTHING = ""
+"""Value of the `Show` select showing every status."""
 
 
 def checks_summary(error: int, warning: int, info: int) -> str:
@@ -97,6 +94,17 @@ def checks_summary(error: int, warning: int, info: int) -> str:
     )
 
 
+def review_progress(reviewed: int, total: int) -> None:
+    """`<reviewed> of <total> reviewed` over a progress bar."""
+    with ui.column().classes("w-full gap-1").mark("review-progress"):
+        ui.label(t("overview.reviewed", reviewed=reviewed, total=total)).classes(
+            "text-sm text-slate-600 tabular-nums"
+        ).mark("reviewed-count")
+        ui.linear_progress(
+            value=reviewed / total if total else 0, show_value=False, size="8px"
+        ).props("rounded color=positive track-color=grey-3")
+
+
 @dataclass(frozen=True)
 class FactsPageUseCases:
     open_project: OpenProject
@@ -107,33 +115,37 @@ class FactsPageUseCases:
     review_entity: ReviewEntity
     review_relation: ReviewRelation
     get_fragments: GetFragments
+    read_fragment_sources: ReadFragmentSources
     list_documents: ListDocuments
     run_checks: RunChecks
     list_alerts: ListAlerts
-    read_project_profile: ReadProjectProfile
+    read_project_status: ReadProjectStatus
 
 
 @dataclass
 class _View:
-    """What one client looks at: filters, position, selected fact."""
+    """What one client looks at: filters, position, selected row."""
 
     entity_type: str | None = None
-    status: FactStatus | None = None
+    status: FactStatus | None = FactStatus.PROPOSED
     run_id: int | None = None
     document_id: int | None = None
     text: str = ""
     conflict_only: bool = False
     entity_ids: frozenset[int] | None = None
     """Only these entities (`entities` query parameter, from an alert)."""
+    pinned: frozenset[int] | None = None
+    """Entities of the page kept shown, whatever their status, once one is reviewed on
+    a `To review` page; cleared when the page, a filter or the type changes."""
     offset: int = 0
     total: int = 0
-    selected: int | None = None
-    """Id of the selected fact."""
-    shown: list[int] = field(default_factory=list)
-    """Ids of the facts shown, in page order (j / k)."""
-    statuses: dict[int, FactStatus] = field(default_factory=dict)
-    """Status of each fact shown."""
-    rows: dict[int, ui.element] = field(default_factory=dict)
+    selected: str | None = None
+    """Key of the selected row."""
+    shown: list[str] = field(default_factory=list)
+    """Keys of the rows shown, in page order (j / k)."""
+    items: dict[str, Item] = field(default_factory=dict)
+    entities_shown: frozenset[int] = frozenset()
+    rows: dict[str, ui.element] = field(default_factory=dict)
     seen_run_id: int | None = None
     """Latest run when the page was opened or refreshed."""
 
@@ -148,51 +160,77 @@ class _View:
             entity_ids=self.entity_ids,
         )
 
-
-def _status_badge(status: FactStatus, marker: str) -> None:
-    ui.badge(t(f"status.{status.value}"), color=_STATUS_COLORS[status]).props("outline").mark(
-        marker
-    )
+    def narrowed(self) -> bool:
+        """True when a filter other than the status narrows the list."""
+        return bool(
+            self.entity_type
+            or self.run_id
+            or self.document_id
+            or self.text.strip()
+            or self.conflict_only
+            or self.entity_ids
+        )
 
 
 class FactsPage:
     """Renders /projects/<name>/facts; one instance serves every client."""
 
-    def __init__(self, use_cases: FactsPageUseCases) -> None:
+    def __init__(self, use_cases: FactsPageUseCases, header: ProjectHeader) -> None:
         self._use_cases = use_cases
+        self._header = header
 
     def render(self, name: str, entities: str = "") -> None:
         """`entities` (query parameter): comma-separated entity ids to show only."""
         with page_column("max-w-screen-2xl") as page:
-            back_link(f"← {name}", f"/projects/{name}")
             try:
                 project = self._use_cases.open_project.execute(name)
             except ProjectNotFoundError as error:
+                breadcrumb()
                 with card("w-full p-6"):
                     ui.label(error_text(error)).classes("text-negative").mark("not-found")
                 return
-            profile_badge(self._use_cases.read_project_profile, project)
+            refresh_tabs = self._header.render(project, Tab.REVIEW)
             ids = frozenset(int(i) for i in entities.split(",") if i.strip().isdigit())
-            self._body(page, project, ids or None)
+            self._body(page, project, ids or None, refresh_tabs)
 
     def _body(
-        self, page: ui.column, project: ProjectName, entity_ids: frozenset[int] | None
+        self,
+        page: ui.column,
+        project: ProjectName,
+        entity_ids: frozenset[int] | None,
+        refresh_tabs: Callable[[], None],
     ) -> None:
         use_cases = self._use_cases
         view = _View(entity_ids=entity_ids)
         with ui.row().classes("w-full items-center gap-3"):
-            ui.label(t("facts.title", project=project)).classes(
+            ui.label(t("review.title")).classes(
                 "text-2xl font-semibold tracking-tight text-slate-900"
-            )
+            ).mark("review-title")
             ui.space()
-            ui.link(t("common.alerts"), f"/projects/{project}/alerts").classes(
-                "text-sm font-medium text-indigo-600 hover:text-indigo-800 no-underline"
-            ).mark("alerts-link")
-            run_checks_button = (
-                ui.button(t("common.run_checks"), icon="rule")
-                .props("unelevated no-caps color=primary")
-                .mark("run-checks")
-            )
+            with (
+                ui.button("?")
+                .props(f'flat round dense aria-label="{t("review.keys_help")}"')
+                .classes("text-slate-600 font-semibold")
+                .mark("keyboard-help"),
+                ui.menu(),
+                ui.column().classes("p-3 gap-2").mark("keyboard-hints"),
+            ):
+                ui.label(t("review.keys_help")).classes("text-sm font-semibold text-slate-700")
+                for key, hint in (
+                    (t("facts.keys"), t("facts.keys_hint")),
+                    ("v", t("facts.hint_validate")),
+                    ("r", t("facts.hint_reject")),
+                ):
+                    with ui.row().classes("items-center gap-2 text-sm text-slate-600"):
+                        ui.label(key).classes("fw-kbd")
+                        ui.label(hint)
+
+        @ui.refreshable
+        def progress() -> None:
+            review = use_cases.read_project_status.execute(project).review
+            review_progress(review.reviewed, review.total)
+
+        progress()
         overview = use_cases.read_overview.execute(project)
         overview_now = overview
         view.seen_run_id = overview.latest_run_id
@@ -214,32 +252,28 @@ class FactsPage:
         banner.mark("new-facts-banner").set_visibility(False)
 
         with ui.row().classes("w-full no-wrap items-start gap-5"):
-            with card("w-60 shrink-0 sticky top-4 p-3 gap-2"):
+            with card("w-64 shrink-0 sticky top-4 p-3 gap-2"):
                 ui.label(t("common.entity_types")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-400 px-2"
                 )
                 types_column = ui.column().classes("w-full gap-0.5").mark("types")
             with ui.column().classes("grow min-w-0 gap-4"):
-                with card("w-full p-3.5 gap-3"):
+                with card("w-full p-3.5 gap-2"):
                     with ui.row().classes("w-full items-center gap-2.5 flex-wrap"):
                         status_select = (
                             ui.select(
                                 {
-                                    "": t("facts.all_statuses"),
-                                    **{s.value: t(f"status.{s.value}") for s in FactStatus},
+                                    FactStatus.PROPOSED.value: t("review.show_to_review"),
+                                    FactStatus.VALIDATED.value: t("review.show_validated"),
+                                    FactStatus.REJECTED.value: t("review.show_rejected"),
+                                    _EVERYTHING: t("review.show_everything"),
                                 },
-                                label=t("common.status"),
-                                value="",
+                                label=t("review.show"),
+                                value=FactStatus.PROPOSED.value,
                             )
                             .props("outlined dense")
-                            .classes("w-36")
+                            .classes("w-40")
                             .mark("status-filter")
-                        )
-                        run_select = (
-                            ui.select({0: t("facts.all_runs")}, label=t("facts.run"), value=0)
-                            .props("outlined dense")
-                            .classes("w-56")
-                            .mark("run-filter")
                         )
                         documents = {
                             d.id: str(d.file_name)
@@ -256,46 +290,48 @@ class FactsPage:
                             .classes("w-56")
                             .mark("document-filter")
                         )
-                        conflict_box = (
-                            ui.checkbox(t("facts.conflicts_only"))
-                            .props("dense")
-                            .mark("conflict-filter")
-                        )
                         text_input = (
                             ui.input(t("facts.search_placeholder"))
                             .props("outlined clearable dense debounce=300")
                             .classes("grow min-w-48")
                             .mark("text-filter")
                         )
-                    with ui.row().classes(
-                        "w-full items-center justify-between border-t border-slate-100 "
-                        "pt-2.5 flex-wrap gap-2"
+                    with (
+                        ui.expansion(t("review.more_filters"), icon="tune")
+                        .classes("w-full text-sm text-slate-600")
+                        .props("dense")
+                        .mark("more-filters"),
+                        ui.row().classes("w-full items-center gap-2.5 flex-wrap pt-1"),
                     ):
-                        with ui.row().classes("items-center gap-1"):
-                            previous_button = (
-                                ui.button(t("common.previous"), icon="chevron_left")
-                                .props("flat dense no-caps")
-                                .mark("previous")
-                            )
-                            counter = (
-                                ui.label()
-                                .classes("text-sm text-slate-600 tabular-nums px-2")
-                                .mark("counter")
-                            )
-                            next_button = (
-                                ui.button(t("common.next"), icon="chevron_right")
-                                .props("flat dense no-caps")
-                                .mark("next")
-                            )
-                        with ui.row().classes("items-center gap-3 text-xs text-slate-500"):
-                            for key, hint in (
-                                (t("facts.keys"), t("facts.keys_hint")),
-                                ("v", t("facts.hint_validate")),
-                                ("r", t("facts.hint_reject")),
-                            ):
-                                with ui.row().classes("items-center gap-1"):
-                                    ui.label(key).classes("fw-kbd")
-                                    ui.label(hint)
+                        run_select = (
+                            ui.select({0: t("facts.all_runs")}, label=t("facts.run"), value=0)
+                            .props("outlined dense")
+                            .classes("w-56")
+                            .mark("run-filter")
+                        )
+                        conflict_box = (
+                            ui.checkbox(t("facts.conflicts_only"))
+                            .props("dense")
+                            .mark("conflict-filter")
+                        )
+                    with ui.row().classes(
+                        "w-full items-center border-t border-slate-100 pt-2 gap-1"
+                    ):
+                        previous_button = (
+                            ui.button(t("common.previous"), icon="chevron_left")
+                            .props("flat dense no-caps")
+                            .mark("previous")
+                        )
+                        counter = (
+                            ui.label()
+                            .classes("text-sm text-slate-600 tabular-nums px-2")
+                            .mark("counter")
+                        )
+                        next_button = (
+                            ui.button(t("common.next"), icon="chevron_right")
+                            .props("flat dense no-caps")
+                            .mark("next")
+                        )
                 entity_row: ui.row | None = None
                 if view.entity_ids is not None:
                     with ui.row().classes(
@@ -329,85 +365,157 @@ class FactsPage:
         def fill_types(current: FactsOverview) -> None:
             types_column.clear()
 
-            def entry(text: str, entity_type: str | None) -> ui.button:
-                button = ui.button(text, on_click=partial(choose_type, entity_type))
+            def entry(text: str, entity_type: str | None, marker: str) -> ui.button:
+                button = ui.button(on_click=partial(choose_type, entity_type))
                 button.props("flat no-caps dense align=left").classes(
-                    "w-full rounded-lg text-sm text-slate-700 px-2 tabular-nums"
-                )
+                    "w-full rounded-lg text-sm text-slate-700 px-2"
+                ).mark(marker)
                 if view.entity_type == entity_type:
                     button.classes(SELECTED)
+                with button, ui.row().classes("w-full items-center gap-2 no-wrap"):
+                    ui.label(text).classes("grow text-left").mark("type-name")
                 return button
 
             with types_column:
-                entry(t("facts.all_types"), None).mark("type-all")
+                entry(t("facts.all_types"), None, "type-all")
                 for counts in current.types:
-                    entry(
-                        f"{counts.entity_type} · {counts.proposed} / {counts.validated} / "
-                        f"{counts.rejected}",
-                        counts.entity_type,
-                    ).mark("type-entry")
-                ui.label(t("facts.status_legend")).classes(
-                    "text-xs text-slate-400 px-2 pt-2 border-t border-slate-100 mt-1"
-                )
+                    name = counts.entity_type
+                    shown = t("review.findings") if name == FINDING_TYPE else display_name(name)
+                    button = entry(shown, name, f"type-entry type-{name}")
+                    with button:
+                        ui.tooltip(
+                            t(
+                                "review.type_counts",
+                                type=name,
+                                proposed=counts.proposed,
+                                validated=counts.validated,
+                                rejected=counts.rejected,
+                            )
+                        )
+                    with button.default_slot.children[0]:
+                        if counts.proposed:
+                            ui.label(tn("review.to_review", counts.proposed)).classes(
+                                "text-xs text-slate-500 tabular-nums shrink-0"
+                            ).mark("type-count")
+                        else:
+                            ui.icon("check", size="xs").classes("text-emerald-600").mark(
+                                "type-done"
+                            )
+
+        def page_of(fact_filter: FactFilter, offset: int) -> tuple[list[EntityAttributes], int]:
+            listed = use_cases.list_facts.execute(
+                project, fact_filter, offset, ENTITIES_PER_PAGE, EntityOrder.REVIEW
+            )
+            return listed.entities, listed.total
 
         def show() -> None:
-            listed = use_cases.list_facts.execute(
-                project, view.fact_filter(), view.offset, ENTITIES_PER_PAGE, EntityOrder.REVIEW
-            )
+            if view.pinned is not None:
+                pinned_filter = replace(view.fact_filter(), status=None, entity_ids=view.pinned)
+                entities, _ = page_of(pinned_filter, 0)
+                total = view.total
+            else:
+                entities, total = page_of(view.fact_filter(), view.offset)
+                view.total = total
             alert_counts = use_cases.list_alerts.open_by_entity(project)
-            view.total = listed.total
-            first = view.offset + 1 if listed.entities else 0
+            first = view.offset + 1 if entities else 0
             counter.text = t(
                 "common.range",
                 first=first,
-                last=view.offset + len(listed.entities),
-                total=listed.total,
+                last=view.offset + len(entities),
+                total=total,
             )
             previous_button.set_enabled(view.offset > 0)
-            next_button.set_enabled(listed.next_offset is not None)
+            next_button.set_enabled(view.offset + ENTITIES_PER_PAGE < total)
+            fragment_ids = [
+                fragment_id
+                for item in entities
+                for fragment_id in (
+                    *(f.fragment_id for g in item.attributes for v in g.values for f in v.facts),
+                    *(r.fragment_id for r in item.relations),
+                )
+            ]
+            sources = {
+                s.fragment_id: s
+                for s in use_cases.read_fragment_sources.execute(project, fragment_ids)
+            }
             view.shown = []
-            view.statuses = {}
-            view.rows.clear()  # shared with the card actions
+            view.entities_shown = frozenset(item.entity.id for item in entities)
+            view.items = {}
+            view.rows.clear()
             cards.clear()
+            actions = replace(base_actions, sources=sources)
             with cards:
-                if not listed.entities:
-                    message = t(
-                        "facts.empty" if overview_now.latest_run_id is None else "facts.no_match"
-                    )
-                    with card("w-full p-10 items-center text-center gap-2"):
-                        ui.icon("fact_check", size="lg").classes("text-slate-300")
-                        ui.label(message).classes("text-sm text-slate-500").mark("no-entity")
-                for item in listed.entities:
-                    self._card(project, item, actions, alert_counts.get(item.entity.id, 0))
-                    for group in item.attributes:
-                        for value in group.values:
-                            for fact in value.facts:
-                                view.shown.append(fact.id)
-                                view.statuses[fact.id] = fact.status
+                if not entities:
+                    empty_state()
+                for item in entities:
+                    alerts = alert_counts.get(item.entity.id, 0)
+                    if item.entity.type == FINDING_TYPE:
+                        finding_card(project, item, actions, alerts)
+                    else:
+                        entity_card(project, item, actions, alerts)
             if view.selected not in view.shown:
                 view.selected = view.shown[0] if view.shown else None
             mark_selected()
 
+        def empty_state() -> None:
+            review = use_cases.read_project_status.execute(project).review
+            with card("w-full p-10 items-center text-center gap-3").mark("empty-state"):
+                ui.icon("fact_check", size="lg").classes("text-slate-300")
+                if review.total == 0:
+                    ui.label(t("review.nothing_yet")).classes("text-sm text-slate-500").mark(
+                        "no-entity"
+                    )
+                    ui.link(t("review.go_overview"), tab_path(project, Tab.OVERVIEW)).classes(
+                        "text-sm font-medium text-indigo-600 no-underline"
+                    ).mark("go-overview")
+                elif view.status is FactStatus.PROPOSED and not view.narrowed():
+                    ui.label(t("review.all_reviewed")).classes(
+                        "text-base font-medium text-emerald-700"
+                    ).mark("no-entity")
+                    with ui.row().classes("items-center gap-2"):
+                        ui.link(t("overview.see_alerts"), tab_path(project, Tab.ALERTS)).classes(
+                            "text-sm font-medium text-indigo-600 no-underline"
+                        ).mark("see-alerts")
+                        button = (
+                            ui.button(t("common.run_checks"), icon="rule")
+                            .props("unelevated no-caps color=primary")
+                            .mark("run-checks")
+                        )
+                        button.on_click(lambda: run_all_checks(button))
+                else:
+                    ui.label(t("facts.no_match")).classes("text-sm text-slate-500").mark(
+                        "no-entity"
+                    )
+
         def mark_selected() -> None:
-            for fact_id, row in view.rows.items():
-                if fact_id == view.selected:
+            for key, row in view.rows.items():
+                if key == view.selected:
                     row.classes(SELECTED_FACT)
                 else:
                     row.classes(remove=SELECTED_FACT)
 
-        def select(fact_id: int) -> None:
-            view.selected = fact_id
+        def select(key: str) -> None:
+            view.selected = key
             mark_selected()
+
+        def register(key: str, row: ui.element, item: Item) -> None:
+            view.shown.append(key)
+            view.items[key] = item
+            view.rows[key] = row
+            row.on("click", partial(select, key))
 
         def refresh_all() -> None:
             nonlocal overview_now
             overview_now = use_cases.read_overview.execute(project)
             fill_types(overview_now)
             fill_runs(overview_now)
+            progress.refresh()
+            refresh_tabs()
             show()
 
         def from_start() -> None:
             view.offset = 0
+            view.pinned = None
             view.selected = None
             show()
 
@@ -431,8 +539,8 @@ class FactsPage:
                 entity_row.set_visibility(False)
             from_start()
 
-        async def run_all_checks() -> None:
-            run_checks_button.disable()
+        async def run_all_checks(button: ui.button) -> None:
+            button.disable()
             try:
                 result = await run.io_bound(use_cases.run_checks.execute, project)
             except ProfileNotFoundError as error:
@@ -440,18 +548,25 @@ class FactsPage:
             else:
                 counts = result.counts
                 ui.notify(checks_summary(counts.error, counts.warning, counts.info))
-                show()
+                refresh_tabs()
             finally:
-                run_checks_button.enable()
+                button.enable()
 
         def go(offset: int, select_last: bool = False) -> None:
-            view.offset = offset
+            if view.pinned is not None and offset > view.offset:
+                # The entities reviewed on this page left the list: the next ones moved up.
+                still = page_of(replace(view.fact_filter(), entity_ids=view.pinned), 0)[1]
+                offset -= len(view.pinned) - still
+            view.offset = max(0, offset)
+            view.pinned = None
             view.selected = None
             show()
             if select_last and view.shown:
                 select(view.shown[-1])
 
         async def act(call: Callable[[], object], done: str | None = None) -> None:
+            if view.status is FactStatus.PROPOSED and view.pinned is None:
+                view.pinned = view.entities_shown
             try:
                 await run.io_bound(call)
             except _REVIEW_ERRORS as error:
@@ -482,14 +597,20 @@ class FactsPage:
             dialog.delete()
             return result if isinstance(result, str) else None
 
-        async def review_fact(fact_id: int, decision: ReviewDecision, ask: bool = False) -> None:
+        async def review_facts(
+            fact_ids: tuple[int, ...], decision: ReviewDecision, ask: bool = False
+        ) -> None:
             note = None
             if ask:
-                note = await ask_note(t("facts.reject_fact_title", fact_id=fact_id))
+                note = await ask_note(t("review.reject_value_title"))
                 if note is None:
                     return
-            view.selected = fact_id
-            await act(lambda: use_cases.review_fact.execute(project, fact_id, decision, note))
+
+            def call() -> None:
+                for fact_id in fact_ids:
+                    use_cases.review_fact.execute(project, fact_id, decision, note)
+
+            await act(call)
 
         async def resolve(fact_id: int) -> None:
             await act(lambda: use_cases.resolve_conflict.execute(project, fact_id))
@@ -501,6 +622,40 @@ class FactsPage:
                 if note is None:
                     return
             await act(lambda: use_cases.review_entity.execute(project, entity_id, decision, note))
+
+        async def confirm_finding(item: EntityAttributes) -> None:
+            """Every fact and every relation of the finding validated."""
+
+            def call() -> None:
+                use_cases.review_entity.execute(
+                    project, item.entity.id, EntityDecision.VALIDATE, None
+                )
+                for relation in item.relations:
+                    if relation.status is FactStatus.PROPOSED:
+                        use_cases.review_relation.execute(
+                            project, relation.id, ReviewDecision.VALIDATE, None
+                        )
+
+            await act(call)
+
+        async def undo_entity(item: EntityAttributes) -> None:
+            """Every reviewed fact and relation of the entity back to proposed."""
+
+            def call() -> None:
+                for group in item.attributes:
+                    for value in group.values:
+                        for fact in value.facts:
+                            if fact.status is not FactStatus.PROPOSED:
+                                use_cases.review_fact.execute(
+                                    project, fact.id, ReviewDecision.UNDO, None
+                                )
+                for relation in item.relations:
+                    if relation.status is not FactStatus.PROPOSED:
+                        use_cases.review_relation.execute(
+                            project, relation.id, ReviewDecision.UNDO, None
+                        )
+
+            await act(call)
 
         async def review_relation(
             relation_id: int, decision: ReviewDecision, ask: bool = False
@@ -514,26 +669,30 @@ class FactsPage:
                 lambda: use_cases.review_relation.execute(project, relation_id, decision, note)
             )
 
-        async def open_source(fact: Fact) -> None:
-            select(fact.id)
+        async def open_source(
+            fragment_id: int, document_id: int, document_name: str, raw_text: str | None
+        ) -> None:
             await show_source(
                 panel,
                 use_cases.get_fragments,
                 project,
-                document_id=fact.document_id,
-                document_name=fact.document_name,
-                fragment_id=fact.fragment_id,
-                raw_text=fact.raw_text,
+                document_id=document_id,
+                document_name=document_name,
+                fragment_id=fragment_id,
+                raw_text=raw_text,
             )
 
-        actions = _CardActions(
-            review_fact=review_fact,
+        base_actions = CardActions(
+            review_facts=review_facts,
             resolve=resolve,
             review_entity=review_entity,
+            confirm_finding=confirm_finding,
+            undo_entity=undo_entity,
             review_relation=review_relation,
             open_source=open_source,
             select=select,
-            rows=view.rows,
+            register=register,
+            sources={},
         )
 
         async def on_key(event: events.KeyEventArguments) -> None:
@@ -552,11 +711,11 @@ class FactsPage:
                 elif view.offset > 0:
                     go(max(0, view.offset - ENTITIES_PER_PAGE), select_last=True)
             elif key in ("v", "r") and view.selected is not None:
-                if view.statuses.get(view.selected) is not FactStatus.PROPOSED:
-                    ui.notify(t("facts.already_reviewed", fact_id=view.selected))
+                item = view.items[view.selected]
+                if not item.pending:
+                    ui.notify(t("review.already_reviewed"))
                     return
-                decision = ReviewDecision.VALIDATE if key == "v" else ReviewDecision.REJECT
-                await review_fact(view.selected, decision)
+                await (item.validate() if key == "v" else item.reject())
 
         async def check_new_runs() -> None:
             current = await run.io_bound(use_cases.read_overview.execute, project)
@@ -564,13 +723,13 @@ class FactsPage:
                 banner.set_visibility(True)
 
         def on_refresh() -> None:
+            view.pinned = None
             refresh_all()
             view.seen_run_id = overview_now.latest_run_id
             banner.set_visibility(False)
 
         refresh_button.on_click(on_refresh)
-        run_checks_button.on_click(run_all_checks)
-        previous_button.on_click(lambda: go(max(0, view.offset - ENTITIES_PER_PAGE)))
+        previous_button.on_click(lambda: go(view.offset - ENTITIES_PER_PAGE))
         next_button.on_click(lambda: go(view.offset + ENTITIES_PER_PAGE))
         for element in (status_select, run_select, document_select, conflict_box, text_input):
             element.on_value_change(on_filters)
@@ -579,200 +738,3 @@ class FactsPage:
         fill_types(overview)
         fill_runs(overview)
         show()
-
-    def _card(
-        self,
-        project: ProjectName,
-        item: EntityAttributes,
-        actions: "_CardActions",
-        alerts: int,
-    ) -> None:
-        """`alerts`: open alerts citing the entity, shown as a badge."""
-        entity = item.entity
-        with card("w-full p-0 overflow-hidden").mark(f"entity-card entity-{entity.id}"):
-            with ui.row().classes(
-                "w-full items-center gap-2.5 px-4 py-3 bg-slate-50/80 border-b border-slate-100 "
-                "flex-wrap"
-            ):
-                ui.label(entity.label).classes("text-base font-semibold text-slate-900").mark(
-                    "entity-label"
-                )
-                ui.badge(entity.type).props("color=primary outline").mark("entity-type")
-                _status_badge(entity.status, f"entity-status entity-{entity.id}")
-                ui.label(t("facts.run_ref", run_id=entity.run_id)).classes(
-                    "text-xs text-slate-500 font-mono"
-                )
-                if alerts:
-                    with ui.link(target=f"/projects/{project}/alerts").classes("no-underline"):
-                        ui.badge(tn("counts.alerts", alerts), color="warning").props(
-                            "outline"
-                        ).mark(f"alert-badge entity-{entity.id}")
-                ui.space()
-                if entity.status is not FactStatus.REJECTED:
-                    ui.button(
-                        t("facts.validate_all"),
-                        icon="done_all",
-                        on_click=partial(actions.review_entity, entity.id, EntityDecision.VALIDATE),
-                    ).props("flat dense no-caps size=sm color=positive").mark(
-                        f"validate-entity entity-{entity.id}"
-                    )
-                    ui.button(
-                        t("facts.reject_entity"),
-                        icon="block",
-                        on_click=partial(actions.review_entity, entity.id, EntityDecision.REJECT),
-                    ).props("flat dense no-caps size=sm color=negative").mark(
-                        f"reject-entity entity-{entity.id}"
-                    )
-            with ui.column().classes("w-full p-4 gap-3"):
-                for group in item.attributes:
-                    self._attribute(group, actions)
-                for relation in item.relations:
-                    self._relation(relation, actions)
-
-    def _attribute(self, group: AttributeFacts, actions: "_CardActions") -> None:
-        conflict = group.agreement is Agreement.CONFLICT
-        with (
-            ui.column()
-            .classes("w-full gap-1.5 border-t border-slate-100 pt-3 first:border-t-0 first:pt-0")
-            .mark("attribute")
-        ):
-            with ui.row().classes("items-center gap-2"):
-                ui.label(group.attribute).classes(
-                    "text-xs font-semibold uppercase tracking-wide text-slate-500"
-                ).mark("attribute-name")
-                if group.agreement is not None:
-                    ui.badge(
-                        t(f"agreement.{group.agreement.value}"),
-                        color="negative" if conflict else "grey",
-                    ).props("outline").mark(f"agreement-{group.agreement.value}")
-            for value in group.values:
-                self._value(value, conflict, actions)
-
-    def _value(self, value: AttributeValue, conflict: bool, actions: "_CardActions") -> None:
-        with ui.column().classes("w-full gap-1 pl-2").mark("value"):
-            with ui.row().classes("items-center gap-2.5"):
-                ui.label(format_value(value.value, value.unit)).classes(
-                    "text-sm font-medium text-slate-900"
-                ).mark("value-text")
-                counted = [f for f in value.facts if f.status is not FactStatus.REJECTED]
-                if conflict and counted:
-                    ui.button(
-                        t("facts.choose_value"),
-                        icon="check_circle",
-                        on_click=partial(actions.resolve, counted[0].id),
-                    ).props("unelevated dense no-caps size=sm color=primary").mark(
-                        f"choose-value fact-{counted[0].id}"
-                    )
-            for fact in value.facts:
-                self._fact(fact, actions)
-
-    def _fact(self, fact: Fact, actions: "_CardActions") -> None:
-        row = ui.row().classes(
-            "w-full items-center gap-2 pl-3 pr-2 py-1 rounded-lg cursor-pointer "
-            "hover:bg-slate-50 transition-colors"
-        )
-        row.mark(f"fact fact-{fact.id}").on("click", partial(actions.select, fact.id))
-        actions.rows[fact.id] = row
-        with row:
-            _status_badge(fact.status, f"fact-status fact-{fact.id}")
-            ui.button(
-                t("common.fragment_ref", document=fact.document_name, fragment_id=fact.fragment_id),
-                icon="description",
-                on_click=partial(actions.open_source, fact),
-            ).props("flat dense no-caps size=sm").classes("text-indigo-600 font-mono").mark(
-                f"source fact-{fact.id}"
-            )
-            if fact.raw_text:
-                ui.label(f"“{fact.raw_text}”").classes("text-xs text-slate-600 italic").mark(
-                    "raw-text"
-                )
-            ui.label(t("facts.run_ref", run_id=fact.run_id)).classes(
-                "text-xs text-slate-400 font-mono"
-            )
-            if fact.review_note:
-                ui.label(t("common.note", note=fact.review_note)).classes(
-                    "text-xs text-slate-700 bg-slate-100 px-2 py-0.5 rounded"
-                ).mark("review-note")
-            ui.space()
-            if fact.status is FactStatus.PROPOSED:
-                ui.button(
-                    t("common.validate"),
-                    icon="check",
-                    on_click=partial(actions.review_fact, fact.id, ReviewDecision.VALIDATE),
-                ).props("flat dense no-caps size=sm color=positive").mark(
-                    f"validate-fact fact-{fact.id}"
-                )
-                ui.button(
-                    t("common.reject"),
-                    icon="close",
-                    on_click=partial(actions.review_fact, fact.id, ReviewDecision.REJECT, True),
-                ).props("flat dense no-caps size=sm color=negative").mark(
-                    f"reject-fact fact-{fact.id}"
-                )
-            else:
-                ui.button(
-                    t("common.undo"),
-                    icon="undo",
-                    on_click=partial(actions.review_fact, fact.id, ReviewDecision.UNDO),
-                ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
-                    f"undo-fact fact-{fact.id}"
-                )
-
-    def _relation(self, relation: Relation, actions: "_CardActions") -> None:
-        with (
-            ui.row()
-            .classes("w-full items-center gap-2.5 border-t border-slate-100 pt-2.5")
-            .mark(f"relation relation-{relation.id}")
-        ):
-            ui.icon("arrow_forward", size="xs").classes("text-slate-400")
-            ui.label(f"{relation.type} → {relation.target_label}").classes(
-                "text-sm font-medium text-slate-700"
-            ).mark("relation-text")
-            _status_badge(relation.status, f"relation-status relation-{relation.id}")
-            ui.label(
-                t("facts.relation_ref", fragment_id=relation.fragment_id, run_id=relation.run_id)
-            ).classes("text-xs text-slate-400 font-mono")
-            if relation.review_note:
-                ui.label(t("common.note", note=relation.review_note)).classes(
-                    "text-xs text-slate-700 bg-slate-100 px-2 py-0.5 rounded"
-                ).mark("review-note")
-            ui.space()
-            if relation.status is FactStatus.PROPOSED:
-                ui.button(
-                    t("common.validate"),
-                    icon="check",
-                    on_click=partial(actions.review_relation, relation.id, ReviewDecision.VALIDATE),
-                ).props("flat dense no-caps size=sm color=positive").mark(
-                    f"validate-relation relation-{relation.id}"
-                )
-                ui.button(
-                    t("common.reject"),
-                    icon="close",
-                    on_click=partial(
-                        actions.review_relation, relation.id, ReviewDecision.REJECT, True
-                    ),
-                ).props("flat dense no-caps size=sm color=negative").mark(
-                    f"reject-relation relation-{relation.id}"
-                )
-            else:
-                ui.button(
-                    t("common.undo"),
-                    icon="undo",
-                    on_click=partial(actions.review_relation, relation.id, ReviewDecision.UNDO),
-                ).props("flat dense no-caps size=sm").classes("text-slate-600").mark(
-                    f"undo-relation relation-{relation.id}"
-                )
-
-
-@dataclass(frozen=True)
-class _CardActions:
-    """What the buttons of a card call."""
-
-    review_fact: Callable[..., Awaitable[None]]
-    resolve: Callable[[int], Awaitable[None]]
-    review_entity: Callable[[int, EntityDecision], Awaitable[None]]
-    review_relation: Callable[..., Awaitable[None]]
-    open_source: Callable[[Fact], Awaitable[None]]
-    select: Callable[[int], None]
-    rows: dict[int, ui.element]
-    """Row of each fact shown, to mark the selected one."""

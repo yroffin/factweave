@@ -201,7 +201,14 @@
     "example_5": "Sources of the submission deadline",
     "show_findings": "Back to the findings",
     "show_everything": "Show everything",
-    "hint": "Click an element to see its links"
+    "hint": "Click an element to see its links",
+    "layout": "Layout",
+    "layout_force": "Force",
+    "layout_hierarchical": "Hierarchical",
+    "spacing": "Spacing",
+    "direction": "Direction",
+    "direction_left_to_right": "Left to right",
+    "direction_top_to_bottom": "Top to bottom"
   },
   "tools": {
     "title": "MCP Tools",

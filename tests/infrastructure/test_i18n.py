@@ -482,3 +482,24 @@ async def test_graph_examples_have_french_titles_and_the_same_queries(
         [box] = user.find(marker="graph-query").elements
         assert isinstance(box, ui.textarea)
         assert box.value == EXAMPLE_QUERIES[0].query
+
+
+async def test_graph_layout_controls_in_french(make_ui: MakeUi, french: None) -> None:
+    world = make_ui()
+    seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo/graph")
+        await user.should_see("Disposition")
+        await user.should_see("Espacement")
+        await user.should_see("100 %", marker="graph-spacing-value")
+        [layout] = user.find(marker="graph-layout").elements
+        assert isinstance(layout, ui.select)
+        assert layout.options == {"force": "Force", "hierarchical": "Hiérarchique"}
+        layout.set_value("hierarchical")
+        [direction] = user.find(marker="graph-direction").elements
+        assert isinstance(direction, ui.select)
+        assert direction.props["label"] == "Sens"
+        assert direction.options == {
+            "left_to_right": "De gauche à droite",
+            "top_to_bottom": "De haut en bas",
+        }

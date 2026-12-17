@@ -42,6 +42,19 @@ from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.icons import DEFAULT_ICON, ICON_VIEW_BOX, ICONS
 from factweave.infrastructure.web.facts_page import format_value
+from factweave.infrastructure.web.graph_layout import (
+    REPULSION,
+    SPACING_DEFAULT,
+    SPACING_MAX,
+    SPACING_MIN,
+    SPACING_STEP,
+    Direction,
+    Layout,
+    LayoutChoice,
+    echarts_edge_length,
+    edge_weight,
+    hierarchical_positions,
+)
 from factweave.infrastructure.web.i18n import error_text, t, tn
 from factweave.infrastructure.web.names import display_name
 from factweave.infrastructure.web.project_header import ProjectHeader, Tab, breadcrumb
@@ -179,16 +192,21 @@ def default_filter(entity_types: tuple[str, ...]) -> GraphViewFilter:
 
 
 def chart_options(
-    nodes: list[GraphNode], edges: list[GraphEdge], icons: Mapping[str, str] | None = None
+    nodes: list[GraphNode],
+    edges: list[GraphEdge],
+    icons: Mapping[str, str] | None = None,
+    choice: LayoutChoice | None = None,
 ) -> dict[str, Any]:
-    """ECharts options of a force-directed graph: one category per entity type, and
-    Alert, Fragment, Document, each drawn as its icon in a disc of its colour (`icons`:
-    entity type -> icon name, see entity_icons); edge types shown on hover. Nodes are
-    identified by their key, as captions repeat (two alerts of the same check); with
-    no node there is no series at all, as ECharts fails on an empty graph."""
+    """ECharts options of the graph: one category per entity type, and Alert,
+    Fragment, Document, each drawn as its icon in a disc of its colour (`icons`:
+    entity type -> icon name, see entity_icons); edge types shown on hover. Laid out
+    as `choice` says (graph_layout). Nodes are identified by their key, as captions
+    repeat (two alerts of the same check); with no node there is no series at all, as
+    ECharts fails on an empty graph."""
     if not nodes:
         return {"tooltip": {}, "series": []}
     icons = icons or {}
+    choice = choice or LayoutChoice()
     categories = sorted({_category(node) for node in nodes})
     category_icons = {_category(node): _icon(node, icons) for node in nodes}
     colours = {name: NODE_COLOURS[i % len(NODE_COLOURS)] for i, name in enumerate(categories)}
@@ -197,15 +215,13 @@ def chart_options(
     legend_lines = -(-len(categories) // LEGEND_PER_LINE)
     series: dict[str, Any] = {
         "type": "graph",
-        "layout": "force",
         "top": LEGEND_LINE_HEIGHT * legend_lines + 16,
         "roam": True,
         "draggable": True,
-        "force": {"repulsion": 140, "edgeLength": 70},
         "label": {"show": True, "position": "right", "fontSize": 10},
         "edgeSymbol": ["none", "arrow"],
         "edgeSymbolSize": 6,
-        "emphasis": {"focus": "adjacency", "edgeLabel": {"show": True, "formatter": "{c}"}},
+        "emphasis": {"focus": "adjacency", "edgeLabel": {"show": True}},
         "categories": [
             {"name": name, "symbol": symbols[name], "itemStyle": {"color": colours[name]}}
             for name in categories
@@ -224,10 +240,26 @@ def chart_options(
             for node in nodes
         ],
         "links": [
-            {"source": index[edge.source], "target": index[edge.target], "value": edge.type}
+            {
+                "source": index[edge.source],
+                "target": index[edge.target],
+                "value": edge_weight(edge.type),
+                "label": {"formatter": edge.type},
+                "emphasis": {"label": {"formatter": edge.type}},
+            }
             for edge in edges
         ],
     }
+    if choice.layout is Layout.HIERARCHICAL:
+        _place_hierarchically(series, nodes, edges, choice)
+    else:
+        series["layout"] = "force"
+        series["force"] = {
+            "repulsion": REPULSION * choice.scale,
+            "edgeLength": echarts_edge_length(
+                (edge_weight(edge.type) for edge in edges), choice.scale
+            ),
+        }
     if len(nodes) > CROWDED_NODES:
         series["labelLayout"] = {"hideOverlap": True}
     return {
@@ -245,6 +277,29 @@ def chart_options(
     }
 
 
+def _place_hierarchically(
+    series: dict[str, Any], nodes: list[GraphNode], edges: list[GraphEdge], choice: LayoutChoice
+) -> None:
+    """Positions in pixels: the series box is the size of the drawing, so ECharts does
+    not stretch it to the chart and `Spacing` keeps its meaning (zoom and pan to see a
+    big graph)."""
+    positions = hierarchical_positions(
+        [node.key for node in nodes],
+        [(edge.source, edge.target) for edge in edges],
+        choice.scale,
+        choice.direction,
+    )
+    for item in series["data"]:
+        point = positions[item["key"]]
+        item["x"], item["y"] = point.x, point.y
+    xs = [point.x for point in positions.values()]
+    ys = [point.y for point in positions.values()]
+    series["layout"] = "none"
+    series["left"] = "center"
+    series["width"] = max(max(xs) - min(xs), 1)
+    series["height"] = max(max(ys) - min(ys), 1)
+
+
 @dataclass
 class _State:
     view_filter: GraphViewFilter = field(default_factory=lambda: default_filter(()))
@@ -254,6 +309,9 @@ class _State:
     loading: int = 0
     icons: dict[str, str] = field(default_factory=dict)
     """Entity type -> icon name, read with each view."""
+    choice: LayoutChoice = field(default_factory=LayoutChoice)
+    drawn: tuple[list[GraphNode], list[GraphEdge]] = ([], [])
+    """What the drawing shows: a layout change redraws it without reading the graph."""
 
 
 class GraphPage:
@@ -317,8 +375,51 @@ class GraphPage:
                 back_button.set_visibility(False)
             side = ui.column().classes("w-80 shrink-0 gap-3")
             with side, card("w-full p-4 gap-2"):
-                ui.label(t("common.entity_types")).classes(
+                ui.label(t("graph.layout")).classes(
                     "text-xs font-semibold uppercase tracking-wider text-slate-500"
+                )
+                layout_select = (
+                    ui.select(
+                        {
+                            Layout.FORCE.value: t("graph.layout_force"),
+                            Layout.HIERARCHICAL.value: t("graph.layout_hierarchical"),
+                        },
+                        value=Layout.FORCE.value,
+                    )
+                    .props("dense outlined")
+                    .classes("w-full")
+                    .mark("graph-layout")
+                )
+                direction_select = (
+                    ui.select(
+                        {
+                            Direction.LEFT_TO_RIGHT.value: t("graph.direction_left_to_right"),
+                            Direction.TOP_TO_BOTTOM.value: t("graph.direction_top_to_bottom"),
+                        },
+                        value=Direction.LEFT_TO_RIGHT.value,
+                        label=t("graph.direction"),
+                    )
+                    .props("dense outlined")
+                    .classes("w-full")
+                    .mark("graph-direction")
+                )
+                direction_select.set_visibility(False)
+                with ui.row().classes("w-full items-center justify-between pt-1"):
+                    ui.label(t("graph.spacing")).classes("text-sm text-slate-600")
+                    spacing_value = (
+                        ui.label(f"{SPACING_DEFAULT} %")
+                        .classes("text-sm text-slate-600 tabular-nums")
+                        .mark("graph-spacing-value")
+                    )
+                spacing_slider = (
+                    ui.slider(
+                        min=SPACING_MIN, max=SPACING_MAX, step=SPACING_STEP, value=SPACING_DEFAULT
+                    )
+                    .props("dense snap markers")
+                    .mark("graph-spacing")
+                )
+                ui.label(t("common.entity_types")).classes(
+                    "text-xs font-semibold uppercase tracking-wider text-slate-500 pt-2"
                 )
                 types_box = ui.column().classes("gap-0").mark("type-filters")
                 ui.label(t("common.status")).classes(
@@ -431,9 +532,20 @@ class GraphPage:
                 draw(view.nodes, view.edges)
 
         def draw(nodes: list[GraphNode], edges: list[GraphEdge]) -> None:
+            state.drawn = (nodes, edges)
             chart.options.clear()
-            chart.options.update(chart_options(nodes, edges, state.icons))
+            chart.options.update(chart_options(nodes, edges, state.icons, state.choice))
             chart.update()
+
+        def on_layout() -> None:
+            state.choice = LayoutChoice(
+                Layout(layout_select.value),
+                int(spacing_slider.value or SPACING_DEFAULT),
+                Direction(direction_select.value),
+            )
+            direction_select.set_visibility(state.choice.layout is Layout.HIERARCHICAL)
+            spacing_value.text = f"{state.choice.spacing} %"
+            draw(*state.drawn)
 
         def fill_types() -> None:
             types_box.clear()
@@ -672,6 +784,8 @@ class GraphPage:
             await set_filter(only_keys=frozenset(keys))
 
         findings_button.on_click(show_findings)
+        for control in (layout_select, direction_select, spacing_slider):
+            control.on_value_change(on_layout)
         everything_button.on_click(show_everything)
         chart.on_point_click(on_click)
         for box in status_boxes.values():

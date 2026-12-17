@@ -434,6 +434,12 @@ first. A failed rebuild shows `Graph rebuild failed: <reason>`.
   - Both keep the statuses chosen and drop the selected node's neighbourhood.
 
 ### Filters (right of the drawing)
+- `Layout`: `Force` (default) or `Hierarchical` (see View). Under it, `Direction`,
+  shown only with `Hierarchical`: `Left to right` (default) or `Top to bottom`; then
+  `Spacing`, a slider from 50 % to 200 % by 25 % (default 100 %), its value shown
+  next to its name. Changing any of them redraws the nodes already drawn without
+  reading the graph again; the selected node, its panel and the filters stay. They
+  hold while the page is open; a reload opens on the defaults.
 - `Entity types`: one checkbox per entity type present in the graph (displayed
   name), then `Alert` (open alerts).
 - `Status`: `proposed` and `validated`, both checked.
@@ -445,7 +451,7 @@ first. A failed rebuild shows `Graph rebuild failed: <reason>`.
   `3 steps`: keeps the nodes at most that many edges away from the selected node,
   among those the other filters keep. Disabled, with the tooltip
   `Click an element to see its links`, until a node is selected.
-- Every change redraws the view.
+- Every other change reads the graph again and redraws the view.
 
 ### View (left)
 - The drawing takes the width left of the filters, at least 600 px high. Until a
@@ -465,6 +471,30 @@ first. A failed rebuild shows `Graph rebuild failed: <reason>`.
   document, check id for an alert, `#<id>` for a fragment), cut at 30 characters with
   `…`, the whole caption on hover; edges are arrows whose type shows on hover. Only
   the edges between nodes shown are drawn.
+- `Force`: ECharts' force-directed layout. Its repulsion is 140 at 100 % spacing. Each
+  edge aims at a length set by its kind: 50 between entities, 95 for `FLAGS` (an alert
+  to what it flags), 140 for `SOURCED_FROM` and `PART_OF` (towards fragments and
+  documents), so entities stay grouped and sources sit outside. `Spacing` scales the
+  repulsion and the lengths.
+- `Hierarchical`: positions computed by core (ADR 0015), the edges read along the
+  direction:
+  - each connected component is laid out on its own; edges closing a cycle are
+    reversed for the layout (depth-first walk in key order);
+  - a node's layer is 0 when no edge points to it, otherwise one more than the
+    highest layer of the nodes pointing to it; so the source of an edge outside a
+    cycle is always in a layer before its target;
+  - inside a layer, nodes are ordered by the mean position of their neighbours in the
+    layer before, then after, over 4 rounds, and a last pass from the first layer
+    on, so children sit next to their parent;
+  - at 100 % spacing, layers are 220 px apart and the nodes of a layer 60 px apart
+    from left to right; from top to bottom, layers are 120 px apart and nodes 180 px
+    (room for a caption). Components are stacked across the direction, largest
+    first, 80 px apart; nodes with no edge form a last block below, 10 per row.
+    `Spacing` scales every distance;
+  - the drawing keeps its size in pixels instead of being fitted to the chart: a big
+    graph overflows, zoom out or pan to see it. The same graph always gives the same
+    positions.
+- Both layouts allow dragging a node, zooming and panning; edges are straight arrows.
 - Above 60 nodes, captions overlapping others are hidden; zooming in shows them.
 - With no node: `No node matches the filters.` Above 300 nodes, nothing is drawn and
   the page says `<n> nodes match: more than 300. Filter first.`

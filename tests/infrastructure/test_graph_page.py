@@ -58,7 +58,8 @@ def drawn(user: User) -> list[str]:
 
 
 def links(user: User) -> list[str]:
-    return [item["value"] for item in chart(user).options["series"][0]["links"]]
+    """Types of the edges drawn, as their label shows them on hover."""
+    return [item["label"]["formatter"] for item in chart(user).options["series"][0]["links"]]
 
 
 async def open_graph(user: User) -> None:
@@ -325,7 +326,15 @@ def test_chart_nodes_are_identified_by_key_and_no_empty_series() -> None:
     options = chart_options(alerts, [GraphEdge("FLAGS", "alert:1", "alert:2", {})])
     [series] = options["series"]
     assert [item["id"] for item in series["data"]] == ["alert:1", "alert:2"]
-    assert series["links"] == [{"source": 0, "target": 1, "value": "FLAGS"}]
+    assert series["links"] == [
+        {
+            "source": 0,
+            "target": 1,
+            "value": 0.5,
+            "label": {"formatter": "FLAGS"},
+            "emphasis": {"label": {"formatter": "FLAGS"}},
+        }
+    ]
     assert chart_options([], [])["series"] == []
 
 
@@ -410,3 +419,99 @@ async def test_the_page_draws_the_icons_of_the_project_profile(make_ui: MakeUi) 
         [series] = chart.options["series"]
         icons = {category["name"]: category["symbol"] for category in series["categories"]}
         assert f'd="{ICONS["report"]}"' in svg_of(icons["issue"])
+
+
+def series_of(user: User) -> dict[str, Any]:
+    [series] = chart(user).options["series"]
+    return series  # type: ignore[no-any-return]
+
+
+def control(user: User, marker: str) -> Any:  # noqa: ANN401
+    [element] = user.find(marker=marker).elements
+    return element
+
+
+def count_view_reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Counts the graph reads of the page: [n], read after each step."""
+    reads = [0]
+    execute = graph_use_cases.ViewGraph.execute
+
+    def counted(self: graph_use_cases.ViewGraph, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        reads[0] += 1
+        return execute(self, *args, **kwargs)
+
+    monkeypatch.setattr(graph_use_cases.ViewGraph, "execute", counted)
+    return reads
+
+
+async def test_the_page_opens_on_the_force_layout(make_ui: MakeUi) -> None:
+    world = make_ui()
+    seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_graph(user)
+        await until(lambda: sorted(drawn(user)) == DEFAULT, user)
+        assert control(user, "graph-layout").value == "force"
+        assert control(user, "graph-spacing").value == 100
+        await user.should_not_see(marker="graph-direction")
+        series = series_of(user)
+        assert series["layout"] == "force"
+        assert series["force"]["repulsion"] == 140
+        assert all("x" not in item for item in series["data"])
+
+
+async def test_switching_layouts_redraws_without_reading_the_graph(
+    make_ui: MakeUi, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = make_ui()
+    seed(world)
+    reads = count_view_reads(monkeypatch)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_graph(user)
+        user.find(marker="show-everything").click()
+        await until(lambda: "Lot 1" in drawn(user), user)
+        before, read_so_far = sorted(drawn(user)), reads[0]
+        control(user, "graph-layout").set_value("hierarchical")
+        await until(lambda: series_of(user)["layout"] == "none", user)
+        assert control(user, "graph-direction").visible
+        series = series_of(user)
+        assert all(isinstance(item["x"], float | int) for item in series["data"])
+        assert all(isinstance(item["y"], float | int) for item in series["data"])
+        assert sorted(drawn(user)) == before
+        x = {item["name"]: item["x"] for item in series["data"]}
+        assert x["Vigy"] < x["Lot 1"]  # HAS_LOT: consultation -> lot
+        control(user, "graph-direction").set_value("top_to_bottom")
+
+        def y_of() -> dict[str, float]:
+            return {item["name"]: item["y"] for item in series_of(user)["data"]}
+
+        await until(lambda: y_of()["Vigy"] < y_of()["Lot 1"], user)
+        y = y_of()
+        control(user, "graph-spacing").set_value(200)
+        await user.should_see("200 %", marker="graph-spacing-value")
+        assert y_of() == {name: value * 2 for name, value in y.items()}
+        control(user, "graph-layout").set_value("force")
+        await until(lambda: series_of(user)["layout"] == "force", user)
+        await user.should_not_see(marker="graph-direction")
+        assert series_of(user)["force"]["repulsion"] == 280  # spacing kept: 200 %
+        assert reads[0] == read_so_far  # no graph read for any of it
+
+
+async def test_show_in_the_view_uses_the_chosen_layout(make_ui: MakeUi) -> None:
+    world = make_ui()
+    seed(world)
+    async with user_simulation(root=world.shell.render) as user:
+        await open_graph(user)
+        control(user, "graph-layout").set_value("hierarchical")
+        await until(lambda: series_of(user)["layout"] == "none", user)
+        control(user, "query-panel").open()
+        control(user, "graph-query").set_value(
+            "MATCH (c:consultation)-[r:HAS_ISSUE]->(i:issue) RETURN c, r, i.label"
+        )
+        user.find(marker="run-query").click()
+        await user.should_see("1 row", marker="result-count")
+        user.find(marker="show-in-view").click()
+        await until(lambda: sorted(drawn(user)) == ["Duration mismatch", "Vigy"], user)
+        series = series_of(user)
+        assert series["layout"] == "none"
+        x = {item["name"]: item["x"] for item in series["data"]}
+        assert x["Vigy"] < x["Duration mismatch"]

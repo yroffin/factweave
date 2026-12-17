@@ -201,7 +201,14 @@
     "example_5": "Sources de la date limite de remise des offres",
     "show_findings": "Revenir aux constats",
     "show_everything": "Tout afficher",
-    "hint": "Cliquez sur un élément pour voir ses liens"
+    "hint": "Cliquez sur un élément pour voir ses liens",
+    "layout": "Disposition",
+    "layout_force": "Force",
+    "layout_hierarchical": "Hiérarchique",
+    "spacing": "Espacement",
+    "direction": "Sens",
+    "direction_left_to_right": "De gauche à droite",
+    "direction_top_to_bottom": "De haut en bas"
   },
   "tools": {
     "title": "Outils MCP",

@@ -4,8 +4,10 @@ Graph page).
 Every read goes through run.io_bound: it may rebuild the graph first.
 """
 
+import base64
 import html
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
@@ -15,10 +17,12 @@ from nicegui import events, run, ui
 from factweave.application.documents import OpenProject
 from factweave.application.facts import ListFacts
 from factweave.application.graph import QueryGraph, ViewGraph
+from factweave.application.profiles import GetProfile
 from factweave.application.reading import GetFragments, InvalidArgumentError
-from factweave.domain.facts import FactFilter, FactStatus
+from factweave.domain.facts import FactFilter, FactStatus, ProjectUnboundError
 from factweave.domain.graph import (
     ALERT,
+    DOCUMENT,
     ENTITY,
     EXAMPLE_QUERIES,
     FRAGMENT,
@@ -30,10 +34,13 @@ from factweave.domain.graph import (
     GraphRebuildError,
     GraphResult,
     GraphValue,
+    GraphView,
     GraphViewFilter,
     NodeDetails,
 )
+from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
+from factweave.infrastructure.icons import DEFAULT_ICON, ICON_VIEW_BOX, ICONS
 from factweave.infrastructure.web.facts_page import format_value
 from factweave.infrastructure.web.i18n import error_text, t, tn
 from factweave.infrastructure.web.names import display_name
@@ -48,6 +55,30 @@ CAPTION_MAX = 30
 CROWDED_NODES = 60
 """Above this many nodes, overlapping captions are hidden (zooming in shows them)."""
 LEGEND_PER_LINE = 6
+NODE_COLOURS = (
+    "#4f46e5",
+    "#059669",
+    "#d97706",
+    "#e11d48",
+    "#0284c7",
+    "#7c3aed",
+    "#0d9488",
+    "#ea580c",
+    "#c026d3",
+    "#65a30d",
+    "#0891b2",
+    "#db2777",
+)
+"""Disc colours, given to the categories in legend order (cycling past the last one)."""
+KIND_ICONS: Mapping[str, str] = {ALERT: "warning", FRAGMENT: "notes", DOCUMENT: "description"}
+"""Icons of the nodes that are not entities, whatever the profile."""
+ENTITY_SYMBOL_SIZE = 28
+OTHER_SYMBOL_SIZE = 20
+LEGEND_ICON_SIZE = ENTITY_SYMBOL_SIZE
+"""Width and height of a legend icon: square and as large as an entity node (ECharts'
+default legend item is 25 x 14 and would squash it)."""
+LEGEND_LINE_HEIGHT = LEGEND_ICON_SIZE + 10
+"""Height of one legend line: its icon and the gap below it."""
 STATUSES = (FactStatus.PROPOSED.value, FactStatus.VALIDATED.value)
 _GRAPH_ERRORS = (GraphRebuildError,)
 _QUERY_ERRORS = (InvalidArgumentError, GraphQueryError, GraphRebuildError)
@@ -60,6 +91,7 @@ class GraphPageUseCases:
     query_graph: QueryGraph
     list_facts: ListFacts
     get_fragments: GetFragments
+    get_profile: GetProfile
 
 
 def info_text(info: GraphInfo) -> str:
@@ -93,6 +125,33 @@ def _category(node: GraphNode) -> str:
     return node.entity_type or node.kind
 
 
+def entity_icons(get_profile: GetProfile, project: ProjectName) -> dict[str, str]:
+    """Entity type -> icon name, from the loaded profile the project is bound to; empty
+    when it has none (every entity is then drawn with DEFAULT_ICON)."""
+    try:
+        profile = get_profile.of_project(project)
+    except (ProjectUnboundError, ProfileNotFoundError):
+        return {}
+    return {entity.name: entity.icon for entity in profile.entity_types if entity.icon}
+
+
+def node_symbol(icon: str, colour: str) -> str:
+    """ECharts `image://` symbol: the icon drawn in white in a disc of the colour."""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
+        f'<circle cx="24" cy="24" r="24" fill="{colour}"/>'
+        f'<svg x="11" y="11" width="26" height="26" viewBox="{ICON_VIEW_BOX}">'
+        f'<path fill="#ffffff" d="{ICONS[icon]}"/></svg></svg>'
+    )
+    return "image://data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode("ascii")
+
+
+def _icon(node: GraphNode, icons: Mapping[str, str]) -> str:
+    if node.kind == ENTITY:
+        return icons.get(node.entity_type or "", DEFAULT_ICON)
+    return KIND_ICONS.get(node.kind, DEFAULT_ICON)
+
+
 def short_caption(caption: str) -> str:
     """At most CAPTION_MAX characters, cut with `…`."""
     return caption if len(caption) <= CAPTION_MAX else caption[: CAPTION_MAX - 1] + "\u2026"
@@ -119,20 +178,27 @@ def default_filter(entity_types: tuple[str, ...]) -> GraphViewFilter:
     )
 
 
-def chart_options(nodes: list[GraphNode], edges: list[GraphEdge]) -> dict[str, Any]:
-    """ECharts options of a force-directed graph: one category (colour) per entity
-    type, and Alert, Fragment, Document; edge types shown on hover. Nodes are
+def chart_options(
+    nodes: list[GraphNode], edges: list[GraphEdge], icons: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """ECharts options of a force-directed graph: one category per entity type, and
+    Alert, Fragment, Document, each drawn as its icon in a disc of its colour (`icons`:
+    entity type -> icon name, see entity_icons); edge types shown on hover. Nodes are
     identified by their key, as captions repeat (two alerts of the same check); with
     no node there is no series at all, as ECharts fails on an empty graph."""
     if not nodes:
         return {"tooltip": {}, "series": []}
+    icons = icons or {}
     categories = sorted({_category(node) for node in nodes})
+    category_icons = {_category(node): _icon(node, icons) for node in nodes}
+    colours = {name: NODE_COLOURS[i % len(NODE_COLOURS)] for i, name in enumerate(categories)}
+    symbols = {name: node_symbol(category_icons[name], colours[name]) for name in categories}
     index = {node.key: i for i, node in enumerate(nodes)}
     legend_lines = -(-len(categories) // LEGEND_PER_LINE)
     series: dict[str, Any] = {
         "type": "graph",
         "layout": "force",
-        "top": 24 * legend_lines + 16,
+        "top": LEGEND_LINE_HEIGHT * legend_lines + 16,
         "roam": True,
         "draggable": True,
         "force": {"repulsion": 140, "edgeLength": 70},
@@ -140,14 +206,18 @@ def chart_options(nodes: list[GraphNode], edges: list[GraphEdge]) -> dict[str, A
         "edgeSymbol": ["none", "arrow"],
         "edgeSymbolSize": 6,
         "emphasis": {"focus": "adjacency", "edgeLabel": {"show": True, "formatter": "{c}"}},
-        "categories": [{"name": name} for name in categories],
+        "categories": [
+            {"name": name, "symbol": symbols[name], "itemStyle": {"color": colours[name]}}
+            for name in categories
+        ],
         "data": [
             {
                 "id": node.key,
                 "name": short_caption(node.caption),
                 "key": node.key,
                 "category": categories.index(_category(node)),
-                "symbolSize": 18 if node.kind == ENTITY else 12,
+                "symbol": symbols[_category(node)],
+                "symbolSize": ENTITY_SYMBOL_SIZE if node.kind == ENTITY else OTHER_SYMBOL_SIZE,
                 "value": node.kind,
                 "tooltip": {"formatter": _tooltip_text(node.caption)},
             }
@@ -162,7 +232,15 @@ def chart_options(nodes: list[GraphNode], edges: list[GraphEdge]) -> dict[str, A
         series["labelLayout"] = {"hideOverlap": True}
     return {
         "tooltip": {},
-        "legend": [{"data": categories, "type": "plain", "top": 0}],
+        "legend": [
+            {
+                "data": [{"name": name, "icon": symbols[name]} for name in categories],
+                "type": "plain",
+                "top": 0,
+                "itemWidth": LEGEND_ICON_SIZE,
+                "itemHeight": LEGEND_ICON_SIZE,
+            }
+        ],
         "series": [series],
     }
 
@@ -174,6 +252,8 @@ class _State:
     selected: str | None = None
     result: GraphResult | None = None
     loading: int = 0
+    icons: dict[str, str] = field(default_factory=dict)
+    """Entity type -> icon name, read with each view."""
 
 
 class GraphPage:
@@ -320,11 +400,15 @@ class GraphPage:
             state.loading += delta
             spinner.set_visibility(state.loading > 0)
 
+        def read_view(asked: GraphViewFilter) -> GraphView:
+            state.icons = entity_icons(use_cases.get_profile, project)
+            return use_cases.view_graph.execute(project, asked)
+
         async def load() -> None:
             asked = state.view_filter
             busy(1)
             try:
-                view = await run.io_bound(use_cases.view_graph.execute, project, asked)
+                view = await run.io_bound(read_view, asked)
             except _GRAPH_ERRORS as error:
                 ui.notify(error_text(error), type="negative")
                 message.text = error_text(error)
@@ -348,7 +432,7 @@ class GraphPage:
 
         def draw(nodes: list[GraphNode], edges: list[GraphEdge]) -> None:
             chart.options.clear()
-            chart.options.update(chart_options(nodes, edges))
+            chart.options.update(chart_options(nodes, edges, state.icons))
             chart.update()
 
         def fill_types() -> None:

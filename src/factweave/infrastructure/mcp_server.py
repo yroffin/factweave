@@ -233,6 +233,15 @@ class EntityTypeOut(BaseModel):
     name: str
     description: str | None
     attributes: list[AttributeOut]
+    icon: str | None = None
+    """Shown only when the profile names one: the icon the Graph page draws."""
+
+    @model_serializer(mode="wrap")
+    def _omit_missing_icon(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.icon is None:
+            data.pop("icon", None)
+        return data
 
 
 class RelationTypeOut(BaseModel):
@@ -278,6 +287,7 @@ def _profile_out(profile: Profile) -> ProfileOut:
                     )
                     for spec in entity.attributes
                 ],
+                icon=entity.icon,
             )
             for entity in profile.entity_types
         ],

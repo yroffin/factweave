@@ -4,8 +4,10 @@
 # Version 2 adds links between entities: issues and decisions to what they concern,
 # people to decisions and documents, and SAME_*_AS between the entities of two
 # documents describing the same thing (docs/changes 0009). It only adds to version 1.
+# Version 3 gives each entity type the icon the Graph page draws it with (docs/changes
+# 0013).
 profile: architecture
-version: 2
+version: 3
 description: >
   IT architecture files of one application: technical architecture document (DAT),
   server inventory (CMDB), network flow matrix, steering committee minutes, hosting
@@ -44,6 +46,7 @@ vocabularies:
 
 entity_types:
   application:
+    icon: apps
     description: The application the file is about (one per project in practice).
     attributes:
       name: {type: string, required: true}
@@ -52,6 +55,7 @@ entity_types:
       go_live: {type: date}
 
   source_document:
+    icon: file_present
     description: One document of the file, as it describes itself (title, version, date).
     attributes:
       kind: {type: enum, vocab: document_kind, required: true}
@@ -61,6 +65,7 @@ entity_types:
       author: {type: string}
 
   component:
+    icon: widgets
     description: A software building block (web server, runtime, database, bus, batch).
     attributes:
       name: {type: string, required: true}
@@ -70,6 +75,7 @@ entity_types:
       shared: {type: bool}          # operated by another team for several applications
 
   environment:
+    icon: layers
     attributes:
       name: {type: string, required: true}
       kind: {type: enum, vocab: environment_kind, required: true}
@@ -78,6 +84,7 @@ entity_types:
       in_sla_scope: {type: bool}
 
   network_zone:
+    icon: lan
     attributes:
       name: {type: string, required: true}
       network_range: {type: string}
@@ -85,6 +92,7 @@ entity_types:
       allowed_targets: {type: "list[string]"}
 
   server:
+    icon: dns
     description: A server as one document describes it.
     attributes:
       hostname: {type: string, required: true}
@@ -100,6 +108,7 @@ entity_types:
       status: {type: enum, vocab: server_status}
 
   flow:
+    icon: swap_horiz
     description: A network flow (one row of a flow matrix, or one flow described in text).
     attributes:
       flow_id: {type: string}
@@ -113,6 +122,7 @@ entity_types:
       status: {type: enum, vocab: flow_status}
 
   service_level:
+    icon: speed
     description: A service level commitment or target (availability, RTO, RPO, retention...).
     attributes:
       kind: {type: enum, vocab: service_level_kind, required: true}
@@ -123,6 +133,7 @@ entity_types:
       penalty: {type: money}
 
   decision:
+    icon: fact_check
     description: A decision recorded in minutes.
     attributes:
       code: {type: string}
@@ -133,6 +144,7 @@ entity_types:
       status: {type: enum, vocab: decision_status}
 
   person:
+    icon: person
     attributes:
       name: {type: string, required: true}
       role: {type: enum, vocab: person_role}
@@ -141,6 +153,7 @@ entity_types:
       until: {type: date}
 
   issue:
+    icon: report
     description: >
       A problem found by reading the documents: contradiction, missing element, value
       not updated after a decision, rule violation, end-of-life software, copy-paste.

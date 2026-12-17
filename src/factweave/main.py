@@ -208,6 +208,7 @@ def build_app() -> FastAPI:
             query_graph=QueryGraph(graphs),
             list_facts=ListFacts(facts, profiles),
             get_fragments=GetFragments(store),
+            get_profile=GetProfile(profiles, facts),
         ),
         header,
     )

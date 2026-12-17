@@ -53,6 +53,8 @@ class EntityType:
     name: str
     description: str | None
     attributes: tuple[AttributeSpec, ...]
+    icon: str | None = None
+    """Name of the icon the Graph page draws the type with; None for the default."""
 
     def attribute(self, name: str) -> AttributeSpec | None:
         return next((spec for spec in self.attributes if spec.name == name), None)

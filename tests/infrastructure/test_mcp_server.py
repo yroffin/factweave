@@ -29,6 +29,7 @@ from factweave.domain.documents import (
 from factweave.domain.facts import ProfileBinding
 from factweave.domain.projects import ProjectName
 from factweave.domain.review import ReviewDecision
+from factweave.infrastructure.mcp_server import EntityTypeOut
 from factweave.infrastructure.sqlite_documents import SqliteDocumentStore
 from factweave.infrastructure.sqlite_facts import SqliteFactStore
 from factweave.main import build_app
@@ -387,6 +388,7 @@ async def test_profile_read(world: McpWorld) -> None:
         "required": False,
         "vocab": "procedure",
     } in consultation["attributes"]
+    assert consultation["icon"] == "campaign"
     issue = next(e for e in profile["entity_types"] if e["name"] == "issue")
     assert {
         "name": "evidence",
@@ -410,6 +412,12 @@ async def test_profile_read(world: McpWorld) -> None:
     }
 
 
+def test_profile_read_shows_an_icon_only_when_the_profile_names_one() -> None:
+    assert "icon" not in EntityTypeOut(name="lot", description=None, attributes=[]).model_dump()
+    with_icon = EntityTypeOut(name="lot", description=None, attributes=[], icon="gavel")
+    assert with_icon.model_dump()["icon"] == "gavel"
+
+
 async def test_profile_read_unknown(world: McpWorld) -> None:
     assert "Profile nope not found" in await world.error("profile_read", name="nope")
 
@@ -418,7 +426,7 @@ async def test_profile_read_of_a_project(world: McpWorld) -> None:
     world.project("odyssee")
     world.bind("odyssee", "architecture", 1)
     profile = await world.call("profile_read", project="odyssee")
-    assert (profile["name"], profile["version"]) == ("architecture", 2)  # the loaded one
+    assert (profile["name"], profile["version"]) == ("architecture", 3)  # the loaded one
     assert len(profile["entity_types"]) == 11
     assert len(profile["relation_types"]) == 30
     relations = {r["name"]: r for r in profile["relation_types"]}
@@ -597,7 +605,7 @@ async def test_facts_propose_stores_the_vigy_consultation(world: McpWorld) -> No
             "proposed",
         )
     ]
-    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 4)]
+    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 5)]
 
 
 async def test_facts_propose_refuses_bad_lines_and_accepts_them_fixed(world: McpWorld) -> None:
@@ -749,19 +757,21 @@ async def test_facts_propose_tender_v3_amounts_and_mission_elements(world: McpWo
     )
 
 
-async def test_facts_propose_moves_a_project_from_tender_v3_to_v4(world: McpWorld) -> None:
+async def test_facts_propose_moves_a_project_from_tender_v3_to_the_loaded_version(
+    world: McpWorld,
+) -> None:
     ids = await imported_fragments(world)
     with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
         db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 3)")
     await world.call("facts_propose", project="demo", profile="tender", **vigy(ids))
-    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 4)]
+    assert table(world, "SELECT name, version FROM project_profile") == [("tender", 5)]
 
 
 async def test_facts_propose_refuses_a_project_bound_to_a_newer_version(world: McpWorld) -> None:
     ids = await imported_fragments(world)
     with closing(sqlite3.connect(world.root / "demo" / "db.sqlite")) as db, db:
-        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 5)")
-    assert "Project demo uses profile tender v5; core has v4" in await world.error(
+        db.execute("INSERT INTO project_profile (id, name, version) VALUES (1, 'tender', 6)")
+    assert "Project demo uses profile tender v6; core has v5" in await world.error(
         "facts_propose", project="demo", profile="tender", **vigy(ids)
     )
     assert table(world, "SELECT COUNT(*) FROM run") == [(0,)]
@@ -1004,8 +1014,8 @@ async def test_facts_propose_without_profile_uses_the_project_profile(world: Mcp
     assert "Project demo uses profile architecture" in refused
     result = await world.call("facts_propose", project="demo", **conflicting_component(ids))
     assert set(result["entity_ids"]) == {"web"}
-    # Bound to v1, the project is bound to the loaded v2 by its write.
-    assert table(world, "SELECT name, version FROM project_profile") == [("architecture", 2)]
+    # Bound to v1, the project is bound to the loaded v3 by its write.
+    assert table(world, "SELECT name, version FROM project_profile") == [("architecture", 3)]
 
 
 def architecture_links(ids: list[int]) -> dict[str, Any]:

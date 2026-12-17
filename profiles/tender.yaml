@@ -1,8 +1,10 @@
 # Profile "tender": what an MCP client may write for a French public tender (marché public).
 # The server generates its validation models from this file. Keys are English;
 # French domain terms appear only as vocabulary values.
+# Version 5 gives each entity type the icon the Graph page draws it with (docs/changes
+# 0013).
 profile: tender
-version: 4
+version: 5
 description: >
   French public procurement files (RC, CCTP, CCAP, AE, BPU, DPGF, DQE).
   Every fact must cite the fragment it comes from.
@@ -56,6 +58,7 @@ vocabularies:
 
 entity_types:
   consultation:
+    icon: campaign
     description: The tender itself (one per project in practice).
     attributes:
       buyer: {type: string, required: true}
@@ -74,12 +77,14 @@ entity_types:
       works_duration: {type: duration}        # planned duration of the works (MOE contracts)
 
   lot:
+    icon: inventory_2
     attributes:
       number: {type: string, required: true}
       title: {type: text, required: true}
       estimated_amount: {type: money}
 
   milestone:
+    icon: event
     description: A dated event of the calendar.
     attributes:
       kind: {type: enum, vocab: milestone_kind, required: true}
@@ -89,12 +94,14 @@ entity_types:
       mandatory: {type: bool}
 
   dce_document:
+    icon: folder_open
     description: A document supplied by the buyer in the tender file (DCE).
     attributes:
       doc_type: {type: enum, vocab: document_type, required: true}
       title: {type: string}
 
   required_document:
+    icon: assignment
     description: A document the bidder must provide.
     attributes:
       name: {type: string, required: true}
@@ -109,6 +116,7 @@ entity_types:
       condition: {type: text}       # e.g. "only if in receivership"
 
   criterion:
+    icon: balance
     description: Award criterion or sub-criterion.
     attributes:
       label: {type: text, required: true}
@@ -118,6 +126,7 @@ entity_types:
       is_tie_breaker: {type: bool}
 
   rule:
+    icon: gavel
     description: A procedural rule of the consultation.
     attributes:
       kind: {type: enum, vocab: rule_kind, required: true}
@@ -128,6 +137,7 @@ entity_types:
       proof: {type: text}           # e.g. visit certificate to attach
 
   submission:
+    icon: send
     description: How offers are submitted.
     attributes:
       channel: {type: enum, vocab: submission_channel, required: true}
@@ -138,6 +148,7 @@ entity_types:
       backup_copy_allowed: {type: bool}
 
   contact:
+    icon: contact_mail
     attributes:
       name: {type: string}
       email: {type: email}
@@ -145,6 +156,7 @@ entity_types:
       role: {type: string}
 
   requirement:
+    icon: checklist
     description: One atomic obligation, usually from the CCTP ("the contractor must ...").
     attributes:
       statement: {type: text, required: true}
@@ -153,11 +165,13 @@ entity_types:
       deadline: {type: text}
 
   deliverable:
+    icon: package_2
     attributes:
       label: {type: string, required: true}
       format: {type: string}
 
   penalty:
+    icon: money_off
     description: A penalty the contractor incurs (CCAP).
     attributes:
       label: {type: text, required: true}
@@ -170,6 +184,7 @@ entity_types:
       applies_to: {type: text}           # mission element or obligation concerned
 
   issue:
+    icon: report
     description: >
       A problem found by reading the documents: contradiction between two places,
       missing document, broken or obsolete reference, copy-paste from another project,
@@ -182,6 +197,7 @@ entity_types:
       severity: {type: enum, vocab: alert_severity}
 
   mission_element:
+    icon: task_alt
     description: >
       One element of a maîtrise d'œuvre mission (loi MOP / CCP). Several documents may
       describe it differently: write one entity per document, the check
@@ -197,6 +213,7 @@ entity_types:
       deadline_text: {type: text}
 
   stakeholder:
+    icon: groups
     description: An actor of the operation and its role (not a contact person).
     attributes:
       role: {type: enum, vocab: stakeholder_role, required: true}
@@ -204,6 +221,7 @@ entity_types:
       details: {type: text}
 
   clause:
+    icon: article
     description: An administrative clause of the contract (CCAP) with no other type.
     attributes:
       kind: {type: enum, vocab: clause_kind, required: true}
@@ -213,6 +231,7 @@ entity_types:
       applies: {type: bool}            # false for "no price revision"
 
   reference:
+    icon: menu_book
     description: External reference (standard, law article, CCAG, other document).
     attributes:
       kind: {type: enum, vocab: reference_kind, required: true}

@@ -56,7 +56,7 @@ async def test_every_project_page_shows_the_header(make_ui: MakeUi, tab: str) ->
         [project] = user.find(marker="breadcrumb-project").elements
         assert isinstance(home, ui.link) and isinstance(project, ui.link)
         assert (home.props["href"], project.props["href"]) == ("/", "/projects/demo")
-        await user.should_see("tender v4", marker="project-profile")
+        await user.should_see("tender v5", marker="project-profile")
         tabs = [
             m.removeprefix("tab-")
             for e in user.find(marker="tab").elements
@@ -266,7 +266,7 @@ async def test_home_cards_show_the_profile_and_counts(make_ui: MakeUi) -> None:
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/")
         await user.should_see("demo", marker="project")
-        assert texts(user, "project-profile") == ["tender v4", "No profile yet"]  # demo, empty
+        assert texts(user, "project-profile") == ["tender v5", "No profile yet"]  # demo, empty
         assert texts(user, "project-documents") == ["2 documents", "0 documents"]
         assert texts(user, "project-to-review") == ["18 to review", "0 to review"]
         assert texts(user, "project-alerts") == ["1 open alert", "0 open alerts"]

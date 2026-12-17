@@ -2,15 +2,16 @@
 
 A profile says what an MCP client may write for one kind of document file: the
 vocabularies, the entity types with their attributes, the relation types and the
-checks, and for code which files of an archive are read. `profiles/tender.yaml` (French public tenders, version 4: 17 entity types, 19
+checks, and for code which files of an archive are read. `profiles/tender.yaml` (French public tenders, version 5: 17 entity types, 19
 relation types, 11 checks, 13 method rules) and `profiles/architecture.yaml` (IT
-architecture files, version 2: 11 entity types, 30 relation types, 11 checks, 14
+architecture files, version 3: 11 entity types, 30 relation types, 11 checks, 14
 method rules) are loaded. Version 2 of `architecture` adds the links between
 entities: issues and decisions to what they concern (`CONCERNS_*`), people to
 decisions and documents (`CARRIED_BY`, `AUTHORED_BY`, `APPROVED_BY`, `ATTENDED`), and
 `SAME_*_AS` between the entities of two documents describing the same server,
-component, environment, flow or service level. `profiles/code_python.yaml` (Python
-code bases uploaded as `.zip` archives, version 1: 10 entity types, 25 relation types,
+component, environment, flow or service level. In the three profiles every entity
+type names its icon (see Icons). `profiles/code_python.yaml` (Python
+code bases uploaded as `.zip` archives, version 2: 10 entity types, 25 relation types,
 2 checks, 12 method rules) is loaded too; see Profile code_python. Keys are English; French domain terms appear only as
 vocabulary values (ADR 0001).
 
@@ -37,10 +38,12 @@ previous one (entity types, attributes, vocabulary values, relation types, sourc
 a relation, checks, method rules); nothing is removed or renamed. So a project bound
 to an older version of a profile accepts writes with the loaded one, and its first
 such write binds it to the loaded version. A project bound to a version higher than
-the loaded one refuses writes (facts.md, Profile of a project).
+the loaded one refuses writes (facts.md, Profile of a project). The `icon` of an entity
+type only changes how the Graph page draws it: a new version may add, change or drop
+one.
 
-A test keeps a copy of the previous version of a profile (for `architecture`,
-`tests/support/profiles/architecture-v1.yaml`) and checks that the loaded version
+Tests keep a copy of the previous version of each profile
+(`tests/support/profiles/<profile>-v<version>.yaml`) and check that the loaded version
 only adds to it.
 
 ## File format
@@ -51,7 +54,7 @@ only adds to it.
 | `description`    | Text (required)                                                  |
 | `method`         | List of extraction rules, non-empty strings (optional)           |
 | `vocabularies`   | Name -> list of allowed values (at least one)                    |
-| `entity_types`   | Name -> `description` (optional) and `attributes` (required)     |
+| `entity_types`   | Name -> `description` (optional), `icon` (optional, see Icons) and `attributes` (required) |
 | `relation_types` | Name -> `source` (one entity type or a list) and `target` (one)  |
 | `checks`         | List of `id`, `severity` (`info`, `warning`, `error`), `description` |
 | `code_sources`   | Which files of a code archive are read, in which language (optional, see Code sources) |
@@ -80,7 +83,31 @@ Rules checked at load:
 - a profile using `money` defines the vocabulary `tax_basis`; one using `duration`
   defines `duration_unit`;
 - a relation's sources and target are declared entity types;
+- an entity type's `icon` names an icon of the catalogue (see Icons), otherwise
+  `entity_types.<type>.icon: unknown icon '<name>'`;
 - check ids are unique.
+
+## Icons
+An entity type may name the icon the Graph page draws its entities with (ui.md, Graph
+page, View):
+
+```yaml
+entity_types:
+  rule:
+    icon: gavel
+```
+
+- The name is one of a fixed catalogue of Material Symbols icons (Outlined style,
+  Apache 2.0) held in core (`factweave/infrastructure/icons.py`, ADR 0014). Adding an
+  icon to the catalogue is a code change.
+- The catalogue holds: `api`, `apps`, `article`, `assignment`, `balance`, `campaign`,
+  `category`, `checklist`, `cloud`, `code_blocks`, `contact_mail`, `data_object`,
+  `deployed_code`, `description`, `dns`, `event`, `extension`, `fact_check`,
+  `file_present`, `flag`, `folder`, `folder_open`, `function`, `gavel`, `groups`,
+  `inventory_2`, `label`, `lan`, `layers`, `link`, `menu_book`, `money_off`, `notes`,
+  `package_2`, `person`, `report`, `send`, `speed`, `star`, `swap_horiz`, `table`,
+  `task_alt`, `token`, `warning`, `widgets`.
+- An entity type with no `icon` is drawn with `category`.
 
 ## Code sources
 `code_sources` says which files of a code archive (documents.md, Code archives) are

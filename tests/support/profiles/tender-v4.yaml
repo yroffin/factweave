@@ -1,0 +1,286 @@
+# Profile "tender": what an MCP client may write for a French public tender (marché public).
+# The server generates its validation models from this file. Keys are English;
+# French domain terms appear only as vocabulary values.
+profile: tender
+version: 4
+description: >
+  French public procurement files (RC, CCTP, CCAP, AE, BPU, DPGF, DQE).
+  Every fact must cite the fragment it comes from.
+
+# Attribute types understood by the validator:
+#   string, text, int, bool, date (YYYY-MM-DD), datetime (ISO 8601 with offset),
+#   money (number + tax_basis), percent (0-100), duration (number + unit),
+#   enum (needs vocab), list[string], url, email
+# Extraction rules served by profile_read with the profile. They tell the client how to
+# turn French wording into values; the validator enforces what it can.
+method:
+  - Never guess. Leave out an attribute the documents do not state.
+  - Dates and times are in Europe/Paris unless the document says otherwise; give the offset of that day (+01:00 in winter, +02:00 in summer).
+  - French numbers use a decimal comma and spaces between thousands ("47 500,00 €" is 47500.00).
+  - Every amount gives its tax basis (HT or TTC) as written; never convert one into the other.
+  - Create lot entities only when is_split_into_lots is true. A single-lot tender has no lot entity.
+  - Keep the document wording in text attributes; translate only into vocabulary codes.
+  - 'Names of organisations and people: value is the canonical name ("Mairie de Vigy" for Ville / commune / Mairie de Vigy); the exact wording goes in raw_text. Different wordings of one name are not a conflict.'
+  - Before writing, read facts_list and complete existing entities instead of creating duplicates.
+  - Report every contradiction, missing piece, broken or obsolete reference and copy-paste from another project as an issue, with one evidence fact per fragment involved.
+  - Search (fragments_search) before reading a whole document.
+  - When a value is stated in several places (the deadline on every cover page, the reference in each document), write one fact per place, each citing its own fragment, with the value as written there.
+  - An amount with no tax basis in the text takes the unit NOT_STATED; "net de TVA" is NET_OF_VAT. Never pick HT or TTC yourself.
+  - For a maîtrise d'œuvre contract, describe each mission element (ESQ, APS, APD, PRO, ACT, VISA, EXE, DET, AOR, OPC, DIAG...) as a mission_element, once per document that speaks of it.
+
+vocabularies:
+  document_type: [RC, CCTP, CCAP, CCAG, AE, BPU, DPGF, DQE, DC1, DC2, DC4, DUME, ANNEX, OTHER]
+  procedure: [MAPA, OPEN_TENDER, RESTRICTED_TENDER, COMPETITIVE_DIALOGUE, NEGOTIATED, FRAMEWORK, OTHER]
+  price_form: [LUMP_SUM, UNIT_PRICE, MIXED]
+  tax_basis: [HT, TTC, NET_OF_VAT, NOT_STATED]
+  duration_unit: [days, working_days, weeks, months, years]
+  milestone_kind:
+    [publication, submission_deadline, questions_deadline, answers_deadline, site_visit,
+     hearing, award_decision, notification, execution_start, execution_end, other]
+  phase: [candidacy, offer, award]
+  rule_kind: [variants, optional_items, site_visit, negotiation, grouping, subcontracting, examination_order, other]
+  submission_channel: [platform, email, paper, other]
+  signature: [required, not_required, at_award_only]
+  requirement_category: [mission, deliverable, standard, deadline, meeting, reporting, staffing, other]
+  obligation_level: [must, should, may]
+  reference_kind: [standard, law, ccag, internal_reference, other]
+  alert_severity: [info, warning, error]
+  mission_code: [ESQ, DIAG, EP, APS, APD, PRO, ACT, AMT, VISA, EXE, DET, AOR, OPC, SSI, OTHER]
+  clause_kind: [insurance, price_revision, penalty_threshold, penalty_remission, dispute_court, termination, advance_payment, guarantee, other]
+  stakeholder_role: [buyer, buyer_representative, amo, moe, opc, sps, technical_controller, other]
+  penalty_kind: [delay, absence, non_conformity, other]
+  penalty_basis: [per_calendar_day, per_working_day, per_occurrence, lump_sum]
+  issue_kind:
+    [contradiction, missing_document, broken_reference, obsolete_reference,
+     copy_paste, ambiguity, other]
+
+entity_types:
+  consultation:
+    description: The tender itself (one per project in practice).
+    attributes:
+      buyer: {type: string, required: true}
+      reference: {type: string}
+      title: {type: text, required: true}
+      cpv_codes: {type: "list[string]"}
+      procedure: {type: enum, vocab: procedure}
+      price_form: {type: enum, vocab: price_form}
+      estimated_amount: {type: money}
+      amount_cap: {type: money}
+      is_split_into_lots: {type: bool}
+      offer_validity: {type: duration}
+      payment_term: {type: duration}
+      contract_duration: {type: duration}     # from notification to the end of the contract
+      execution_duration: {type: duration}    # time allowed to perform the services or works
+      works_duration: {type: duration}        # planned duration of the works (MOE contracts)
+
+  lot:
+    attributes:
+      number: {type: string, required: true}
+      title: {type: text, required: true}
+      estimated_amount: {type: money}
+
+  milestone:
+    description: A dated event of the calendar.
+    attributes:
+      kind: {type: enum, vocab: milestone_kind, required: true}
+      at: {type: datetime}
+      date: {type: date}
+      relative_rule: {type: text}   # e.g. "7 days before submission deadline"
+      mandatory: {type: bool}
+
+  dce_document:
+    description: A document supplied by the buyer in the tender file (DCE).
+    attributes:
+      doc_type: {type: enum, vocab: document_type, required: true}
+      title: {type: string}
+
+  required_document:
+    description: A document the bidder must provide.
+    attributes:
+      name: {type: string, required: true}
+      doc_type: {type: enum, vocab: document_type}
+      phase: {type: enum, vocab: phase, required: true}
+      mandatory: {type: bool}
+      signature: {type: enum, vocab: signature}
+      max_pages: {type: int}
+      has_page_limit: {type: bool}  # false when the document says pages are not limited
+      max_age: {type: duration}     # e.g. certificates less than 6 months old
+      format: {type: string}
+      condition: {type: text}       # e.g. "only if in receivership"
+
+  criterion:
+    description: Award criterion or sub-criterion.
+    attributes:
+      label: {type: text, required: true}
+      weight: {type: percent}
+      points: {type: int}
+      scoring_formula: {type: text}
+      is_tie_breaker: {type: bool}
+
+  rule:
+    description: A procedural rule of the consultation.
+    attributes:
+      kind: {type: enum, vocab: rule_kind, required: true}
+      allowed: {type: bool}
+      details: {type: text}
+      max_candidates: {type: int}   # e.g. negotiation with the best 3
+      mandatory: {type: bool}       # e.g. a site visit that is required
+      proof: {type: text}           # e.g. visit certificate to attach
+
+  submission:
+    description: How offers are submitted.
+    attributes:
+      channel: {type: enum, vocab: submission_channel, required: true}
+      platform_url: {type: url}
+      email: {type: email}
+      accepted_formats: {type: "list[string]"}
+      e_signature: {type: enum, vocab: signature}
+      backup_copy_allowed: {type: bool}
+
+  contact:
+    attributes:
+      name: {type: string}
+      email: {type: email}
+      phone: {type: string}
+      role: {type: string}
+
+  requirement:
+    description: One atomic obligation, usually from the CCTP ("the contractor must ...").
+    attributes:
+      statement: {type: text, required: true}
+      category: {type: enum, vocab: requirement_category, required: true}
+      obligation_level: {type: enum, vocab: obligation_level}
+      deadline: {type: text}
+
+  deliverable:
+    attributes:
+      label: {type: string, required: true}
+      format: {type: string}
+
+  penalty:
+    description: A penalty the contractor incurs (CCAP).
+    attributes:
+      label: {type: text, required: true}
+      kind: {type: enum, vocab: penalty_kind, required: true}
+      amount: {type: money}
+      basis: {type: enum, vocab: penalty_basis}
+      lump_sum: {type: money}            # fixed part, when the penalty has one
+      cap: {type: percent}
+      cap_basis: {type: text}            # what the cap is a percentage of
+      applies_to: {type: text}           # mission element or obligation concerned
+
+  issue:
+    description: >
+      A problem found by reading the documents: contradiction between two places,
+      missing document, broken or obsolete reference, copy-paste from another project,
+      ambiguity. Each evidence fact cites one fragment involved.
+    attributes:
+      kind: {type: enum, vocab: issue_kind, required: true}
+      summary: {type: text, required: true}
+      evidence: {type: text, many: true}   # one fact per fragment, quoting what it says
+      question: {type: text}               # question to ask the buyer, if any
+      severity: {type: enum, vocab: alert_severity}
+
+  mission_element:
+    description: >
+      One element of a maîtrise d'œuvre mission (loi MOP / CCP). Several documents may
+      describe it differently: write one entity per document, the check
+      mission_scope_consistent compares them.
+    attributes:
+      code: {type: enum, vocab: mission_code, required: true}
+      label: {type: text}
+      included: {type: bool}           # part of this contract
+      already_done: {type: bool}       # stated as already performed
+      remunerated: {type: bool}        # listed in the fee breakdown
+      optional: {type: bool}           # option or complementary mission
+      deadline: {type: duration}
+      deadline_text: {type: text}
+
+  stakeholder:
+    description: An actor of the operation and its role (not a contact person).
+    attributes:
+      role: {type: enum, vocab: stakeholder_role, required: true}
+      name: {type: string}
+      details: {type: text}
+
+  clause:
+    description: An administrative clause of the contract (CCAP) with no other type.
+    attributes:
+      kind: {type: enum, vocab: clause_kind, required: true}
+      summary: {type: text, required: true}
+      amount: {type: money}
+      rate: {type: percent}
+      applies: {type: bool}            # false for "no price revision"
+
+  reference:
+    description: External reference (standard, law article, CCAG, other document).
+    attributes:
+      kind: {type: enum, vocab: reference_kind, required: true}
+      identifier: {type: string, required: true}   # e.g. "NF S 61-932", "CCAG Travaux art. 20"
+
+relation_types:
+  HAS_LOT:          {source: consultation, target: lot}
+  HAS_MILESTONE:    {source: [consultation, lot], target: milestone}
+  INCLUDES:         {source: consultation, target: dce_document}
+  REQUIRES:         {source: [consultation, lot], target: required_document}
+  HAS_CRITERION:    {source: [consultation, lot], target: criterion}
+  SUB_CRITERION_OF: {source: criterion, target: criterion}
+  EVALUATES:        {source: criterion, target: required_document}
+  HAS_RULE:         {source: consultation, target: rule}
+  SUBMITTED_VIA:    {source: consultation, target: submission}
+  HAS_CONTACT:      {source: consultation, target: contact}
+  HAS_REQUIREMENT:  {source: [consultation, lot], target: requirement}
+  PRODUCES:         {source: requirement, target: deliverable}
+  HAS_PENALTY:      {source: [consultation, lot], target: penalty}
+  HAS_ISSUE:        {source: consultation, target: issue}
+  HAS_MISSION:      {source: [consultation, lot], target: mission_element}
+  HAS_STAKEHOLDER:  {source: consultation, target: stakeholder}
+  HAS_CLAUSE:       {source: consultation, target: clause}
+  CITES:            {source: [requirement, rule, criterion, penalty, clause, mission_element], target: reference}
+  REFERS_TO:        {source: [requirement, rule, criterion, required_document], target: dce_document}
+
+# Deterministic checks run by checks_run (spec: docs/specs/checks.md).
+checks:
+  - id: weights_sum_to_100
+    severity: error
+    description: Top-level criterion weights must sum to 100 %.
+  - id: subcriteria_match_parent
+    severity: error
+    description: >
+      Sub-criteria must sum to their parent, in the same unit: weights to the parent
+      weight, points to the parent points. When the parent has only a weight and the
+      sub-criteria only points, an info alert says the units differ and gives both sums.
+  - id: cited_document_missing_from_dce
+    severity: warning
+    description: A document referred to (REFERS_TO) is not in the DCE list (INCLUDES).
+  - id: required_document_without_listing
+    severity: warning
+    description: A document required in the text is absent from the required documents table.
+  - id: tax_basis_mismatch
+    severity: warning
+    description: Estimated amount and price criterion use different tax bases (HT vs TTC).
+  - id: reference_varies
+    severity: warning
+    description: The consultation reference differs between fragments.
+  - id: conflicting_values
+    severity: warning
+    description: >
+      Two non-rejected facts give different values for the same attribute of the same
+      entity, usually cited from different fragments (attributes marked many are skipped).
+  - id: mission_scope_consistent
+    severity: warning
+    description: >
+      The mission_element entities of one code disagree on included, already_done,
+      remunerated or optional (e.g. PRO already done but remunerated, OPC excluded in
+      one document and optional in another).
+  - id: single_source
+    severity: info
+    description: >
+      A key consultation fact (reference, submission deadline, procedure) is cited
+      from one document only although several documents are imported.
+  - id: deadline_order
+    severity: error
+    description: Questions deadline must be before submission deadline.
+  - id: unresolved_reference
+    severity: info
+    description: A requirement refers to a document that is not part of the project.

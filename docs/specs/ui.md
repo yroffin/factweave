@@ -450,9 +450,18 @@ first. A failed rebuild shows `Graph rebuild failed: <reason>`.
 ### View (left)
 - The drawing takes the width left of the filters, at least 600 px high. Until a
   node is selected, `Click an element to see its links` shows above it.
-- A force-directed graph (ECharts, series `graph`): one colour per entity type, and
-  for `Alert`, `Fragment` and `Document`, with a legend above the drawing, on one or
-  more lines, never paginated; nodes are captioned with their label (file name for a
+- A force-directed graph (ECharts, series `graph`) with one category per entity type,
+  and for `Alert`, `Fragment` and `Document`. Each node is drawn as the icon of its
+  category, in white, in a disc of its category's colour:
+  - an entity takes the `icon` its type names in the loaded profile the project is
+    bound to (profiles.md, Icons), or `category` when the type has none, the profile
+    does not know the type, or the project has no profile;
+  - `Alert`, `Fragment` and `Document` take `warning`, `notes` and `description`;
+  - colours come from a fixed palette of 12, given to the categories in legend order
+    (alphabetical), cycling past the last one;
+  - entities are drawn larger than alerts, fragments and documents.
+  A legend above the drawing shows each category with the same disc and icon, square
+  and as large as an entity node, on one or more lines, never paginated; nodes are captioned with their label (file name for a
   document, check id for an alert, `#<id>` for a fragment), cut at 30 characters with
   `…`, the whole caption on hover; edges are arrows whose type shows on hover. Only
   the edges between nodes shown are drawn.

@@ -25,6 +25,7 @@ from factweave.domain.profiles import (
     RelationType,
     Vocabulary,
 )
+from factweave.infrastructure.icons import ICONS
 
 _KINDS: dict[str, AttributeKind] = {kind.value: kind for kind in AttributeKind} | {
     "list[string]": AttributeKind.LIST_OF_STRINGS
@@ -53,6 +54,7 @@ class _AttributeModel(_Strict):
 class _EntityTypeModel(_Strict):
     description: str | None = None
     attributes: dict[str, _AttributeModel] = Field(default_factory=dict)
+    icon: StrictStr | None = None
 
 
 class _RelationTypeModel(_Strict):
@@ -116,6 +118,8 @@ def _consistency_errors(model: _ProfileModel) -> list[str]:
         if not values:
             errors.append(f"vocabularies.{name}: a vocabulary needs at least one value")
     for entity_name, entity in model.entity_types.items():
+        if entity.icon is not None and entity.icon not in ICONS:
+            errors.append(f"entity_types.{entity_name}.icon: unknown icon {entity.icon!r}")
         for attribute_name, attribute in entity.attributes.items():
             key = f"entity_types.{entity_name}.attributes.{attribute_name}"
             kind = _KINDS.get(attribute.type)
@@ -182,6 +186,7 @@ def _to_domain(model: _ProfileModel) -> Profile:
                     )
                     for attribute_name, attribute in entity.attributes.items()
                 ),
+                icon=entity.icon,
             )
             for entity_name, entity in model.entity_types.items()
         ),

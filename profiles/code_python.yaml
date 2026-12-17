@@ -2,8 +2,10 @@
 # uploaded as one .zip archive (docs/changes 0012, ADR 0013). The archive is cut into
 # fragments by code-ingest: a module, a function, a class header or a method per
 # fragment, a SQL statement, a TOML table; each gives its file path and lines.
+# Version 2 gives each entity type the icon the Graph page draws it with (docs/changes
+# 0013).
 profile: code_python
-version: 1
+version: 2
 description: >
   Python code base uploaded as a zip archive: its processing (functions, HTTP
   endpoints), the data each one reads or writes (models, SQL tables), the services and
@@ -55,6 +57,7 @@ vocabularies:
 
 entity_types:
   codebase:
+    icon: deployed_code
     description: The code base of the archive (one per project in practice).
     attributes:
       name: {type: string, required: true}
@@ -62,24 +65,28 @@ entity_types:
       python_requires: {type: string}
       description: {type: text}
   dependency:
+    icon: extension
     description: A package the code base declares (pyproject.toml, requirements*.txt).
     attributes:
       name: {type: string, required: true}
       version_spec: {type: string}
       group: {type: enum, vocab: dependency_group}
   module:
+    icon: code_blocks
     description: A Python file.
     attributes:
       path: {type: string, required: true}
       name: {type: string, required: true}
       description: {type: text}
   class:
+    icon: token
     description: A class that holds behaviour (a service, a repository...), not data.
     attributes:
       name: {type: string, required: true}
       qualified_name: {type: string, required: true}
       description: {type: text}
   function:
+    icon: function
     description: A function or a method, a unit of processing.
     attributes:
       name: {type: string, required: true}
@@ -90,6 +97,7 @@ entity_types:
       signature: {type: string}
       description: {type: text}
   endpoint:
+    icon: api
     description: An HTTP route the code base serves.
     attributes:
       method: {type: enum, vocab: http_method, required: true}
@@ -98,6 +106,7 @@ entity_types:
       auth: {type: string}
       description: {type: text}
   data_entity:
+    icon: data_object
     description: A class holding data (ORM model, Pydantic model, dataclass, TypedDict, enum).
     attributes:
       name: {type: string, required: true}
@@ -105,6 +114,7 @@ entity_types:
       fields: {type: string, many: true}
       description: {type: text}
   table:
+    icon: table
     description: A database table or view, as SQL or a migration defines it.
     attributes:
       name: {type: string, required: true}
@@ -113,6 +123,7 @@ entity_types:
       columns: {type: string, many: true}
       description: {type: text}
   external_service:
+    icon: cloud
     description: A service the code calls (an HTTP API, a database, a queue...).
     attributes:
       name: {type: string, required: true}
@@ -120,6 +131,7 @@ entity_types:
       address: {type: string}
       description: {type: text}
   issue:
+    icon: report
     description: Something worth a look in the code base, with one evidence fact per fragment.
     attributes:
       kind: {type: enum, vocab: issue_kind, required: true}

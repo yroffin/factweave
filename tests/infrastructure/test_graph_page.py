@@ -1,5 +1,6 @@
 """The Graph page (spec: ui.md, Graph page)."""
 
+import base64
 from collections.abc import Callable
 from functools import partial
 from typing import Any
@@ -13,7 +14,14 @@ from test_facts_page import DEMO, Vigy, document, seed, texts, until
 import factweave.application.graph as graph_use_cases
 from factweave.domain.facts import EntityRef, Proposal, ProposedEntity, ProposedFactLine
 from factweave.domain.graph import GraphEdge, GraphNode, select_view
-from factweave.infrastructure.web.graph_page import chart_options, short_caption
+from factweave.infrastructure.icons import ICONS
+from factweave.infrastructure.web.graph_page import (
+    ENTITY_SYMBOL_SIZE,
+    NODE_COLOURS,
+    OTHER_SYMBOL_SIZE,
+    chart_options,
+    short_caption,
+)
 from factweave.infrastructure.web.i18n import t
 
 pytestmark = pytest.mark.anyio
@@ -299,7 +307,7 @@ def test_the_legend_is_not_paginated_and_crowded_graphs_hide_overlapping_caption
     [legend] = options["legend"]
     assert legend["type"] == "plain"
     assert "labelLayout" not in options["series"][0]
-    assert options["series"][0]["top"] > 24  # two lines of legend above the drawing
+    assert options["series"][0]["top"] > 2 * 24  # two lines of legend above the drawing
     many = [
         GraphNode(f"entity:{i}", ("Entity",), {"type": "server", "label": f"n{i}"})
         for i in range(61)
@@ -319,3 +327,86 @@ def test_chart_nodes_are_identified_by_key_and_no_empty_series() -> None:
     assert [item["id"] for item in series["data"]] == ["alert:1", "alert:2"]
     assert series["links"] == [{"source": 0, "target": 1, "value": "FLAGS"}]
     assert chart_options([], [])["series"] == []
+
+
+def svg_of(symbol: str) -> str:
+    prefix = "image://data:image/svg+xml;base64,"
+    assert symbol.startswith(prefix)
+    return base64.b64decode(symbol.removeprefix(prefix)).decode()
+
+
+def drawn_with(svg: str, icon: str, colour: str) -> bool:
+    return f'd="{ICONS[icon]}"' in svg and f'fill="{colour}"' in svg
+
+
+SOURCE_NODES = [
+    GraphNode("alert:1", ("Alert",), {"alert_id": 1, "check_id": "same_check"}),
+    GraphNode("document:1", ("Document",), {"document_id": 1, "file_name": "rc.pdf"}),
+    GraphNode("fragment:1", ("Fragment",), {"fragment_id": 1}),
+]
+
+
+def test_each_node_is_its_type_icon_in_a_disc_of_its_type_colour() -> None:
+    nodes = [entity_node(1, "lot", "Lot 1"), entity_node(2, "lot", "Lot 2")]
+    nodes.append(entity_node(3, "rule", "Rule"))
+    options = chart_options(nodes, [], {"lot": "inventory_2", "rule": "gavel"})
+    [series] = options["series"]
+    lot_1, lot_2, rule = series["data"]
+    assert lot_1["symbol"] == lot_2["symbol"] != rule["symbol"]
+    # Categories are sorted: lot takes the first colour, rule the second.
+    assert drawn_with(svg_of(lot_1["symbol"]), "inventory_2", NODE_COLOURS[0])
+    assert drawn_with(svg_of(rule["symbol"]), "gavel", NODE_COLOURS[1])
+    assert 'fill="#ffffff"' in svg_of(rule["symbol"])  # the icon itself is white
+
+
+def test_types_with_no_icon_and_the_other_nodes_have_fixed_icons() -> None:
+    options = chart_options([entity_node(1, "lot", "Lot 1"), *SOURCE_NODES], [])
+    symbols = {item["id"]: svg_of(item["symbol"]) for item in options["series"][0]["data"]}
+    # Legend order: Alert, Document, Fragment, lot.
+    assert drawn_with(symbols["alert:1"], "warning", NODE_COLOURS[0])
+    assert drawn_with(symbols["document:1"], "description", NODE_COLOURS[1])
+    assert drawn_with(symbols["fragment:1"], "notes", NODE_COLOURS[2])
+    assert drawn_with(symbols["entity:1"], "category", NODE_COLOURS[3])
+
+
+def test_the_legend_uses_the_symbol_of_the_nodes() -> None:
+    nodes = [entity_node(1, "lot", "Lot 1"), *SOURCE_NODES]
+    options = chart_options(nodes, [], {"lot": "inventory_2"})
+    [series] = options["series"]
+    [legend] = options["legend"]
+    by_category = {
+        series["categories"][item["category"]]["name"]: item["symbol"] for item in series["data"]
+    }
+    assert legend["data"] == [
+        {"name": name, "icon": by_category[name]}
+        for name in ("Alert", "Document", "Fragment", "lot")
+    ]
+    assert [category["symbol"] for category in series["categories"]] == [
+        entry["icon"] for entry in legend["data"]
+    ]
+    assert legend["itemWidth"] == legend["itemHeight"] == ENTITY_SYMBOL_SIZE
+
+
+def test_entities_are_drawn_larger_than_alerts_fragments_and_documents() -> None:
+    options = chart_options([entity_node(1, "lot", "Lot 1"), *SOURCE_NODES], [])
+    sizes = {item["id"]: item["symbolSize"] for item in options["series"][0]["data"]}
+    assert sizes == {
+        "entity:1": ENTITY_SYMBOL_SIZE,
+        "alert:1": OTHER_SYMBOL_SIZE,
+        "document:1": OTHER_SYMBOL_SIZE,
+        "fragment:1": OTHER_SYMBOL_SIZE,
+    }
+    assert ENTITY_SYMBOL_SIZE > OTHER_SYMBOL_SIZE
+
+
+async def test_the_page_draws_the_icons_of_the_project_profile(make_ui: MakeUi) -> None:
+    world = make_ui()
+    seed(world)  # a tender project
+    async with user_simulation(root=world.shell.render) as user:
+        await user.open("/projects/demo/graph")
+        chart = user.find(marker="graph-chart").elements.pop()
+        assert isinstance(chart, ui.echart)
+        await until(lambda: bool(chart.options["series"]), user)
+        [series] = chart.options["series"]
+        icons = {category["name"]: category["symbol"] for category in series["categories"]}
+        assert f'd="{ICONS["report"]}"' in svg_of(icons["issue"])

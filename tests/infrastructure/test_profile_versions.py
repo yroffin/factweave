@@ -3,19 +3,22 @@
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 from profile_versions import removed_or_changed
 
 from factweave.domain.profiles import RelationType
+from factweave.infrastructure.icons import ICONS
 from factweave.infrastructure.yaml_profiles import YamlProfileRepository, load_profile
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHITECTURE_V1 = load_profile(ROOT / "tests" / "support" / "profiles" / "architecture-v1.yaml")
+PREVIOUS = ROOT / "tests" / "support" / "profiles"
+ARCHITECTURE_V1 = load_profile(PREVIOUS / "architecture-v1.yaml")
 PROFILES = YamlProfileRepository(ROOT / "profiles")
 
 
-def test_architecture_v2_holds_the_links_between_entities() -> None:
+def test_architecture_holds_the_links_between_entities() -> None:
     architecture = PROFILES.get("architecture")
-    assert architecture.version == 2
+    assert architecture.version == 3
     assert (
         len(architecture.entity_types),
         len(architecture.relation_types),
@@ -33,9 +36,9 @@ def test_architecture_v2_holds_the_links_between_entities() -> None:
     )
 
 
-def test_tender_is_unchanged() -> None:
+def test_tender_counts() -> None:
     tender = PROFILES.get("tender")
-    assert tender.version == 4
+    assert tender.version == 5
     assert (len(tender.entity_types), len(tender.relation_types), len(tender.checks)) == (
         17,
         19,
@@ -43,8 +46,23 @@ def test_tender_is_unchanged() -> None:
     )
 
 
-def test_architecture_v2_only_adds_to_v1() -> None:
-    assert removed_or_changed(ARCHITECTURE_V1, PROFILES.get("architecture")) == []
+@pytest.mark.parametrize(
+    ("name", "previous"),
+    [
+        ("architecture", "architecture-v1.yaml"),
+        ("architecture", "architecture-v2.yaml"),
+        ("tender", "tender-v4.yaml"),
+        ("code_python", "code_python-v1.yaml"),
+    ],
+)
+def test_the_loaded_version_only_adds_to_the_previous_one(name: str, previous: str) -> None:
+    assert removed_or_changed(load_profile(PREVIOUS / previous), PROFILES.get(name)) == []
+
+
+@pytest.mark.parametrize("name", ["tender", "architecture", "code_python"])
+def test_every_entity_type_has_an_icon_of_the_catalogue(name: str) -> None:
+    profile = PROFILES.get(name)
+    assert [entity.name for entity in profile.entity_types if entity.icon not in ICONS] == []
 
 
 def test_a_removal_or_a_change_is_reported() -> None:

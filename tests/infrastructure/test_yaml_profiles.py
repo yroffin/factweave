@@ -40,7 +40,7 @@ def write(folder: Path, text: str, name: str = "mini.yaml") -> Path:
 
 def test_tender_profile_counts() -> None:
     profile = YamlProfileRepository(PROFILES).get("tender")
-    assert profile.version == 4
+    assert profile.version == 5
     assert len(profile.entity_types) == 17
     assert len(profile.relation_types) == 19
     assert len(profile.checks) == 11
@@ -170,6 +170,16 @@ def test_method_and_many_load(tmp_path: Path) -> None:
     assert number is not None and number.many
 
 
+def test_an_entity_type_names_its_icon(tmp_path: Path) -> None:
+    profile = load_profile(
+        write(tmp_path, MINIMAL.replace("  lot:\n", "  lot:\n    icon: gavel\n"))
+    )
+    lot = profile.entity_type("lot")
+    consultation = profile.entity_type("consultation")
+    assert lot is not None and lot.icon == "gavel"
+    assert consultation is not None and consultation.icon is None
+
+
 @pytest.mark.parametrize(
     ("before", "after", "key"),
     [
@@ -218,6 +228,12 @@ def test_method_and_many_load(tmp_path: Path) -> None:
         ("description: Minimal.", "description: Minimal.\nmethod: ['  ']", "method.0"),
         ("description: Minimal.", "description: Minimal.\nmethod: [ok, 3]", "method.1"),
         ("description: Minimal.", "description: Minimal.\nmethod: [ok, null]", "method.1"),
+        (
+            "  lot:\n",
+            "  lot:\n    icon: gavell\n",
+            "entity_types.lot.icon: unknown icon 'gavell'",
+        ),
+        ("  lot:\n", "  lot:\n    icon: 3\n", "entity_types.lot.icon"),
     ],
 )
 def test_broken_profile_names_the_file_and_the_key(
@@ -257,7 +273,7 @@ def test_only_yaml_files_are_read(tmp_path: Path) -> None:
 
 def test_code_python_profile_loads_with_its_code_sources() -> None:
     profile = YamlProfileRepository(PROFILES).get("code_python")
-    assert profile.version == 1
+    assert profile.version == 2
     assert len(profile.entity_types) == 10
     assert len(profile.relation_types) == 25
     assert [check.id for check in profile.checks] == [

@@ -93,7 +93,7 @@ class ProjectHeader:
             status = self._use_cases.read_project_status.execute(project)
             alerts = status.alerts
             counts = {
-                Tab.REVIEW: status.review.proposed,
+                Tab.REVIEW: status.entities_to_review,
                 Tab.ALERTS: alerts.error + alerts.warning + alerts.info,
             }
             for tab in Tab:

@@ -230,17 +230,20 @@ async def test_the_review_tab_counts_what_is_left_to_review(make_ui: MakeUi) -> 
     world = make_ui()
     vigy = seed(world)
     [buyer] = fact_ids(world, vigy.entities["cons"], "buyer")
+    price = vigy.entities["price"]
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo")
-        assert tab_text(user, "review") == "To review (18)"  # 15 facts + 3 relations
+        assert tab_text(user, "review") == "To review (6)"  # 6 entities, not 15 facts + 3 relations
         assert tab_text(user, "alerts") == "Alerts"  # no open alert: no count
         user.find(marker="tab-review").click()
         await user.should_see(marker="review-title")
         assert user.find(marker="tab-review").elements.pop()._markers.count("tab-current") == 1
         assert texts(user, "reviewed-count") == ["0 of 18 reviewed"]
         user.find(marker=f"validate-fact fact-{buyer}").click()
-        await until(lambda: tab_text(user, "review") == "To review (17)", user)
-        assert texts(user, "reviewed-count") == ["1 of 18 reviewed"]
+        await until(lambda: texts(user, "reviewed-count") == ["1 of 18 reviewed"], user)
+        assert tab_text(user, "review") == "To review (6)"  # Vigy still has facts to review
+        user.find(marker=f"validate-entity entity-{price}").click()
+        await until(lambda: tab_text(user, "review") == "To review (5)", user)
 
 
 async def test_unknown_project(make_ui: MakeUi) -> None:

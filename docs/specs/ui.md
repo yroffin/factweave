@@ -32,7 +32,8 @@ with the same header:
 - the tabs `Overview` (`/projects/<name>`), `Documents` (`/projects/<name>/documents`),
   `To review (<n>)` (`/projects/<name>/facts`), `Alerts (<n>)`
   (`/projects/<name>/alerts`) and `Graph` (`/projects/<name>/graph`). The count of
-  `To review` is the facts and relations `proposed`, the count of `Alerts` the open
+  `To review` is the entities `proposed` (the sum of the `<n> to review` of the type
+  sections of the Review page), the count of `Alerts` the open
   alerts; a count of 0 is not shown. The current tab is underlined; a document page
   underlines `Documents`. The counts are read again when the page refreshes its own
   data (document list, review actions, checks run), never on a timer of their own;

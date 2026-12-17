@@ -234,7 +234,7 @@ def test_project_status_counts_documents_runs_review_and_alerts() -> None:
     alerts = InMemoryAlertStore()
     read = ReadProjectStatus(documents, facts, alerts)
     assert read.execute(DEMO) == ProjectStatus(
-        DocumentCounts(), None, ReviewProgress(), SeverityCounts()
+        DocumentCounts(), None, ReviewProgress(), SeverityCounts(), 0
     )
     imported = documents.add(DEMO, DocumentFileName("rc.pdf"), FIXED_NOW)
     documents.complete(DEMO, imported.id, sample_fragments(1), "{}")
@@ -252,3 +252,4 @@ def test_project_status_counts_documents_runs_review_and_alerts() -> None:
     assert status.documents.total == 3
     assert status.latest_run is not None
     assert status.latest_run.info.created_at == FIXED_NOW
+    assert status.entities_to_review == 1

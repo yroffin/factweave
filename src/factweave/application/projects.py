@@ -6,6 +6,7 @@ from factweave.application.locks import ProjectLocks
 from factweave.domain.checks import AlertStore, SeverityCounts
 from factweave.domain.documents import DocumentStatus, DocumentStore
 from factweave.domain.facts import (
+    FactStatus,
     FactStore,
     ProfileBinding,
     ProfileLockedError,
@@ -76,6 +77,8 @@ class ProjectStatus:
     """The last facts_propose call; None before any analysis."""
     review: ReviewProgress
     alerts: SeverityCounts
+    entities_to_review: int
+    """Entities `proposed`: what the To review tab counts, like its type sections."""
 
 
 class ReadProjectStatus:
@@ -98,6 +101,11 @@ class ReadProjectStatus:
             runs[-1] if runs else None,
             self._facts.review_progress(project),
             self._alerts.counts(project),
+            sum(
+                count.count
+                for count in self._facts.status_counts(project)
+                if count.status is FactStatus.PROPOSED
+            ),
         )
 
 

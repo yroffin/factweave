@@ -27,6 +27,7 @@
     "range": "{first}–{last} of {total}",
     "fragment_ref": "{document} #{fragment_id}",
     "pages": "p. {pages}",
+    "lines": "{path}:{start}-{end}",
     "project_name": "Project name"
   },
   "status": {
@@ -59,7 +60,8 @@
     "rows": {"one": "{count} row", "other": "{count} rows"},
     "nodes": {"one": "{count} node", "other": "{count} nodes"},
     "edges": {"one": "{count} edge", "other": "{count} edges"},
-    "passages": {"one": "{count} passage", "other": "{count} passages"}
+    "passages": {"one": "{count} passage", "other": "{count} passages"},
+    "files": {"one": "{count} file", "other": "{count} files"}
   },
   "durations": {
     "seconds": "{seconds} s",
@@ -71,6 +73,7 @@
     "waiting": "waiting · {elapsed}",
     "waiting_position": "waiting (position {position}) · {elapsed}",
     "converting": "converting · {elapsed}",
+    "cutting": "cutting · {elapsed}",
     "storing": "storing"
   },
   "shell": {
@@ -117,7 +120,10 @@
     "type": "Type",
     "required": "Required",
     "implemented": "implemented",
-    "not_implemented": "not implemented"
+    "not_implemented": "not implemented",
+    "code_sources": "Code sources",
+    "code_include": "Read",
+    "code_exclude": "Ignored"
   },
   "document": {
     "mode_all": "All fragments",
@@ -234,6 +240,9 @@
     "DocumentAlreadyExistsError": "Document {file_name} already exists",
     "InvalidDocumentNameError": "Invalid file name: {name}",
     "FileTooLargeError": "File larger than {max_mb} MB",
+    "NotACodeArchiveError": "{file_name}: a code import takes a .zip file",
+    "ProfileReadsNoCodeError": "Profile {profile} reads no code",
+    "ProjectWithoutProfileError": "Project {project} has no profile",
     "DocumentImportingError": "Document {file_name} is already importing",
     "DocumentIsImportingError": "Document {file_name} is importing",
     "DocumentCitedError": "Document {file_name} has {count} facts: delete them first",
@@ -313,7 +322,12 @@
     "see_alerts": "See alerts"
   },
   "documents": {
-    "drop": "Drop your files here or click to choose them",
+    "drop": "Drop your documents here (PDF, Word, HTML...) or click to choose them",
+    "drop_code": "Drop your code archive (.zip) here or click to choose it",
+    "zone_documents": "Documents",
+    "zone_code": "Code",
+    "reads": "Reads {languages}",
+    "archive_details": "Files with syntax errors: {errors} · entries skipped: {skipped}",
     "max_size": "Up to {max_mb} MB per file",
     "actions": "Actions"
   },
@@ -335,6 +349,7 @@
     "reject_value_title": "Reject this value?",
     "already_reviewed": "Already reviewed: undo it first",
     "source": "{document}, p. {pages}",
+    "source_code": "{document} · {path}:{start}-{end}",
     "source_tooltip": "run {run_id} · #{fragment_id}",
     "links": "Links",
     "different_values": "Different values",

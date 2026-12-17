@@ -19,6 +19,7 @@ def test_durations_are_written_for_a_reader(seconds: int, text: str) -> None:
         (ImportProgress(ImportStage.WAITING, 2, 12), "waiting (position 2) · 12 s"),
         (ImportProgress(ImportStage.WAITING, None, 12), "waiting · 12 s"),
         (ImportProgress(ImportStage.CONVERTING, None, 192), "converting · 3 min 12 s"),
+        (ImportProgress(ImportStage.CUTTING, None, 4), "cutting · 4 s"),
         (ImportProgress(ImportStage.STORING, None, 1), "storing"),
     ],
 )

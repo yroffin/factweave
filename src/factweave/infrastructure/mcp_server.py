@@ -12,7 +12,7 @@ blocks the event loop.
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, TypedDict
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -45,6 +45,7 @@ from factweave.application.reading import (
     MAX_FRAGMENTS_PER_GET,
     MAX_FRAGMENTS_PER_READ,
     MAX_HITS_PER_SEARCH,
+    MAX_OUTLINE_ENTRIES,
     MAX_TEXT_PER_READ,
     FragmentView,
     GetFragments,
@@ -55,6 +56,7 @@ from factweave.application.reading import (
 )
 from factweave.domain.checks import Alert, AlertFilter, AlertPage, SeverityCounts
 from factweave.domain.documents import (
+    CodeLocation,
     DocumentNotFoundError,
     FragmentFilter,
     FragmentNotFoundError,
@@ -103,8 +105,12 @@ class DocumentOut(BaseModel):
     id: int
     file_name: str
     status: str
+    importer: str
     fragment_count: int
     page_count: int
+    file_count: int | None
+    error_count: int | None
+    skipped_count: int | None
     error: str | None
 
 
@@ -114,11 +120,21 @@ class OutlineEntryOut(BaseModel):
     fragment_count: int
 
 
+class OutlinePageOut(BaseModel):
+    entries: list[OutlineEntryOut]
+    total: int
+    next_offset: int | None
+
+
 class FragmentOut(BaseModel):
     fragment_id: int
     position: int
     headings: list[str]
     pages: list[int]
+    language: str | None
+    path: str | None
+    line_start: int | None
+    line_end: int | None
     text: str
     truncated: bool
 
@@ -136,6 +152,10 @@ class SearchHitOut(BaseModel):
     position: int
     headings: list[str]
     pages: list[int]
+    language: str | None
+    path: str | None
+    line_start: int | None
+    line_end: int | None
     snippet: str
 
 
@@ -150,12 +170,32 @@ class FragmentSelectionOut(BaseModel):
     remaining_ids: list[int]
 
 
+class _CodeFields(TypedDict):
+    language: str | None
+    path: str | None
+    line_start: int | None
+    line_end: int | None
+
+
+def _code_fields(code: CodeLocation | None) -> _CodeFields:
+    """Where a fragment of a code archive sits; null for a docling fragment."""
+    if code is None:
+        return {"language": None, "path": None, "line_start": None, "line_end": None}
+    return {
+        "language": code.language,
+        "path": code.path,
+        "line_start": code.line_start,
+        "line_end": code.line_end,
+    }
+
+
 def _fragment_out(fragment: FragmentView) -> FragmentOut:
     return FragmentOut(
         fragment_id=fragment.id,
         position=fragment.position,
         headings=list(fragment.headings),
         pages=list(fragment.pages),
+        **_code_fields(fragment.code),
         text=fragment.text,
         truncated=fragment.truncated,
     )
@@ -616,40 +656,61 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
         """List the documents of a project in import order.
 
         status is importing, imported or failed; error says why a document failed.
-        page_count is 0 for formats without pages.
+        page_count is 0 for formats without pages. importer is docling (documents) or
+        code (a code archive: one document, its fragments give a file path and lines;
+        file_count, error_count and skipped_count say what the archive held, null
+        otherwise).
         """
         return [
             DocumentOut(
                 id=document.id,
                 file_name=str(document.file_name),
                 status=document.status.value,
+                importer=document.importer.value,
                 fragment_count=document.fragment_count,
                 page_count=document.page_count,
+                file_count=None if document.archive is None else document.archive.file_count,
+                error_count=None if document.archive is None else document.archive.error_count,
+                skipped_count=(
+                    None if document.archive is None else document.archive.skipped_count
+                ),
                 error=document.error,
             )
             for document in use_cases.list_documents.execute(open_project(project))
         ]
 
-    @server.tool(annotations=_READ_ONLY)
-    def document_outline(project: str, document_id: int) -> list[OutlineEntryOut]:
-        """List the headings of a document, in order: one entry per distinct heading path.
-
-        Read it first to know how the document is organised, then use fragments_search to
-        find a subject, and a heading as the section of fragments_read.
-        """
+    @server.tool(
+        annotations=_READ_ONLY,
+        description=(
+            "List the headings of a document, in order: one entry per distinct heading "
+            "path. For a code archive, a heading path is a file, then its classes and "
+            "functions. Read it first to know how the document is organised, then use "
+            "fragments_search to find a subject, and a heading as the section of "
+            f"fragments_read. limit: 1 to {MAX_OUTLINE_ENTRIES}, default "
+            f"{MAX_OUTLINE_ENTRIES}; total counts every entry; continue with "
+            "offset=next_offset until it is null."
+        ),
+    )
+    def document_outline(
+        project: str, document_id: int, offset: int = 0, limit: int = MAX_OUTLINE_ENTRIES
+    ) -> OutlinePageOut:
         name = open_project(project)
         try:
-            entries = use_cases.outline_document.execute(name, document_id)
-        except DocumentNotFoundError as error:
+            page = use_cases.outline_document.page(name, document_id, offset, limit)
+        except (DocumentNotFoundError, InvalidArgumentError) as error:
             raise ToolError(str(error)) from error
-        return [
-            OutlineEntryOut(
-                headings=list(entry.headings),
-                first_page=entry.first_page,
-                fragment_count=entry.fragment_count,
-            )
-            for entry in entries
-        ]
+        return OutlinePageOut(
+            entries=[
+                OutlineEntryOut(
+                    headings=list(entry.headings),
+                    first_page=entry.first_page,
+                    fragment_count=entry.fragment_count,
+                )
+                for entry in page.entries
+            ],
+            total=page.total,
+            next_offset=page.next_offset,
+        )
 
     @server.tool(
         annotations=_READ_ONLY,
@@ -722,6 +783,7 @@ def create_mcp_server(use_cases: McpUseCases) -> MCPServer:
                     position=hit.position,
                     headings=list(hit.headings),
                     pages=list(hit.pages),
+                    **_code_fields(hit.code),
                     snippet=hit.snippet,
                 )
                 for hit in result.hits

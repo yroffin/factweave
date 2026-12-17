@@ -16,6 +16,7 @@ from factweave.domain.checks import (
     Severity,
     SeverityCounts,
 )
+from factweave.domain.documents import CodeLocation
 from factweave.domain.facts import FactStatus
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.sqlite_documents import connect, database_path, write_transaction
@@ -188,7 +189,7 @@ def _alerts(connection: sqlite3.Connection, rows: list[tuple[Any, ...]]) -> list
         for row in connection.execute(
             f"""
             SELECT f.id, f.entity_id, f.attribute, f.fragment_id, d.id, d.file_name, f.status,
-                   f.raw_text
+                   f.raw_text, g.language, g.path, g.line_start, g.line_end
             FROM fact f JOIN fragment g ON g.id = f.fragment_id
                  JOIN document d ON d.id = g.document_id
             WHERE f.id IN ({_placeholders(len(fact_ids))})
@@ -196,7 +197,15 @@ def _alerts(connection: sqlite3.Connection, rows: list[tuple[Any, ...]]) -> list
             fact_ids,
         ).fetchall():
             facts[row[0]] = AlertFact(
-                row[0], row[1], row[2], row[3], row[4], row[5], FactStatus(row[6]), row[7]
+                row[0],
+                row[1],
+                row[2],
+                row[3],
+                row[4],
+                row[5],
+                FactStatus(row[6]),
+                row[7],
+                None if row[8] is None else CodeLocation(row[8], row[9], row[10], row[11]),
             )
     return [
         Alert(

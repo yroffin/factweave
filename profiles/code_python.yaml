@@ -1,0 +1,162 @@
+# Profile "code_python": what an MCP client may write to map a Python code base,
+# uploaded as one .zip archive (docs/changes 0012, ADR 0013). The archive is cut into
+# fragments by code-ingest: a module, a function, a class header or a method per
+# fragment, a SQL statement, a TOML table; each gives its file path and lines.
+profile: code_python
+version: 1
+description: >
+  Python code base uploaded as a zip archive: its processing (functions, HTTP
+  endpoints), the data each one reads or writes (models, SQL tables), the services and
+  packages it uses. Every fact must cite the fragment of code it comes from.
+
+code_sources:
+  include:
+    - {pattern: "**/*.py", language: python}
+    - {pattern: "**/*.sql", language: sql}
+    - {pattern: "**/pyproject.toml", language: toml}
+    - {pattern: "**/requirements*.txt", language: text}
+  exclude:
+    - "**/.*/**"
+    - "**/__pycache__/**"
+    - "**/venv/**"
+    - "**/env/**"
+    - "**/node_modules/**"
+    - "**/site-packages/**"
+    - "**/build/**"
+    - "**/dist/**"
+
+method:
+  - "Map first, detail later: the codebase and its dependencies, endpoints and their handlers, data entities and tables, then what each handler reads and writes, then the calls between functions."
+  - "Use document_outline to list files and symbols, fragments_search to find routes (router, route, get, post...), models (BaseModel, Base, __tablename__), SQL (CREATE TABLE, SELECT, INSERT) and clients (httpx, requests, boto3...)."
+  - "One entity per symbol; qualified_name is the dotted path from the module (app.api.users.UserService.create)."
+  - "An endpoint's route is the full path as served, router prefixes included when the code states them; cite the fragment holding the decorator or the registration."
+  - "A class holding data (ORM model, Pydantic model, dataclass, TypedDict) is a data_entity, not a class."
+  - "A table defined in SQL or in a migration is a table entity, its columns as 'name type'. Link an ORM model to its table with MAPS_TO, citing the fragment naming the table (__tablename__, Table(\"users\", ...))."
+  - "READS, CREATES, UPDATES, DELETES only for what the function's own code does through a model; READS_TABLE, WRITES_TABLE for SQL text in the function; what a called function does goes through CALLS."
+  - "A foreign key is REFERENCES from the table holding it; a view is SELECTS_FROM each table it reads."
+  - "Dependencies come from pyproject.toml and requirements*.txt; link a module to a dependency it imports with IMPORTS_DEPENDENCY. An imported package declared nowhere is an issue of kind undeclared_dependency."
+  - "The '# calls:' line of a fragment is a hint: write CALLS only to functions of the code base, never to the standard library or a package."
+  - "Never guess: leave out an attribute or a relation the code does not show."
+  - "Never copy a secret into a fact: report a hard-coded secret as an issue without its value."
+
+vocabularies:
+  http_method: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, WEBSOCKET, OTHER]
+  web_framework: [fastapi, flask, django, starlette, aiohttp, other]
+  function_kind: [function, method, classmethod, staticmethod, property]
+  trigger_kind: [http, cli, scheduled_job, task_queue, event_handler, startup, test, none]
+  data_kind: [orm_model, pydantic_model, dataclass, typed_dict, enum, file, other]
+  table_kind: [table, view, materialized_view]
+  dependency_group: [main, optional, dev, test, other]
+  service_kind: [http_api, database, cache, queue, object_storage, email, other]
+  issue_kind:
+    [missing_handler, duplicate_route, unused, unclear_data_access,
+     undeclared_dependency, hard_coded_secret, other]
+  alert_severity: [info, warning, error]
+
+entity_types:
+  codebase:
+    description: The code base of the archive (one per project in practice).
+    attributes:
+      name: {type: string, required: true}
+      version: {type: string}
+      python_requires: {type: string}
+      description: {type: text}
+  dependency:
+    description: A package the code base declares (pyproject.toml, requirements*.txt).
+    attributes:
+      name: {type: string, required: true}
+      version_spec: {type: string}
+      group: {type: enum, vocab: dependency_group}
+  module:
+    description: A Python file.
+    attributes:
+      path: {type: string, required: true}
+      name: {type: string, required: true}
+      description: {type: text}
+  class:
+    description: A class that holds behaviour (a service, a repository...), not data.
+    attributes:
+      name: {type: string, required: true}
+      qualified_name: {type: string, required: true}
+      description: {type: text}
+  function:
+    description: A function or a method, a unit of processing.
+    attributes:
+      name: {type: string, required: true}
+      qualified_name: {type: string, required: true}
+      kind: {type: enum, vocab: function_kind, required: true}
+      is_async: {type: bool}
+      trigger: {type: enum, vocab: trigger_kind}
+      signature: {type: string}
+      description: {type: text}
+  endpoint:
+    description: An HTTP route the code base serves.
+    attributes:
+      method: {type: enum, vocab: http_method, required: true}
+      route: {type: string, required: true}
+      framework: {type: enum, vocab: web_framework}
+      auth: {type: string}
+      description: {type: text}
+  data_entity:
+    description: A class holding data (ORM model, Pydantic model, dataclass, TypedDict, enum).
+    attributes:
+      name: {type: string, required: true}
+      kind: {type: enum, vocab: data_kind, required: true}
+      fields: {type: string, many: true}
+      description: {type: text}
+  table:
+    description: A database table or view, as SQL or a migration defines it.
+    attributes:
+      name: {type: string, required: true}
+      kind: {type: enum, vocab: table_kind, required: true}
+      schema: {type: string}
+      columns: {type: string, many: true}
+      description: {type: text}
+  external_service:
+    description: A service the code calls (an HTTP API, a database, a queue...).
+    attributes:
+      name: {type: string, required: true}
+      kind: {type: enum, vocab: service_kind, required: true}
+      address: {type: string}
+      description: {type: text}
+  issue:
+    description: Something worth a look in the code base, with one evidence fact per fragment.
+    attributes:
+      kind: {type: enum, vocab: issue_kind, required: true}
+      severity: {type: enum, vocab: alert_severity, required: true}
+      description: {type: text, required: true}
+
+relation_types:
+  DEPENDS_ON: {source: codebase, target: dependency}
+  IMPORTS_DEPENDENCY: {source: module, target: dependency}
+  IMPORTS: {source: module, target: module}
+  DEFINED_IN: {source: [function, class, data_entity], target: module}
+  METHOD_OF: {source: function, target: class}
+  INHERITS: {source: class, target: class}
+  HANDLED_BY: {source: endpoint, target: function}
+  CALLS: {source: function, target: function}
+  READS: {source: function, target: data_entity}
+  CREATES: {source: function, target: data_entity}
+  UPDATES: {source: function, target: data_entity}
+  DELETES: {source: function, target: data_entity}
+  ACCEPTS: {source: endpoint, target: data_entity}
+  RETURNS: {source: endpoint, target: data_entity}
+  MAPS_TO: {source: data_entity, target: table}
+  READS_TABLE: {source: function, target: table}
+  WRITES_TABLE: {source: function, target: table}
+  REFERENCES: {source: table, target: table}
+  SELECTS_FROM: {source: table, target: table}
+  USES_SERVICE: {source: function, target: external_service}
+  CONCERNS_FUNCTION: {source: issue, target: function}
+  CONCERNS_ENDPOINT: {source: issue, target: endpoint}
+  CONCERNS_DATA_ENTITY: {source: issue, target: data_entity}
+  CONCERNS_TABLE: {source: issue, target: table}
+  CONCERNS_MODULE: {source: issue, target: module}
+
+checks:
+  - id: endpoint_without_handler
+    severity: warning
+    description: An endpoint with no HANDLED_BY relation to the function serving it.
+  - id: duplicate_route
+    severity: error
+    description: Two endpoints of the project with the same method and route.

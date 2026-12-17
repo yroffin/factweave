@@ -1,15 +1,22 @@
 # Spec: Documents
 
 A document is a file imported into a project. `core` stores the original file, has it
-converted and cut into fragments by the `ingest` service (docling-serve), and stores
-the document, its fragments and docling's converted document in the project's
-database. Fragments are the units
-that facts cite, through their `fragment_id`.
+cut into fragments by an importer, and stores the document and its fragments in the
+project's database. Fragments are the units that facts cite, through their
+`fragment_id`.
+
+Each document has an importer, chosen when it is uploaded (ADR 0013):
+- `docling`: any document (PDF, Word, HTML...), converted and cut by the `ingest`
+  service (docling-serve); docling's converted document is stored too. Every
+  document imported before importers existed is `docling`.
+- `code`: a code archive (`.zip`), cut by the `code-ingest` service with tree-sitter
+  (see Code archives). One archive is one document.
 
 ## Upload
-- Input: a project, a file name and the file content.
-- Every format docling-serve accepts can be uploaded; `core` keeps no list of formats.
-  A format docling refuses ends as a failed import (see Statuses).
+- Input: a project, a file name, the file content and the importer (`docling` when
+  not given).
+- Every format docling-serve accepts can be uploaded with `docling`; `core` keeps no
+  list of formats. A format docling refuses ends as a failed import (see Statuses).
 - Only the base name of the file name is kept (`../x/rc.pdf` and `C:\x\rc.pdf` give
   `rc.pdf`). An empty name, `.`, `..`, a name with control characters or longer than
   255 bytes is refused with `Invalid file name: '<file name>'`.
@@ -17,11 +24,19 @@ that facts cite, through their `fragment_id`.
   `File larger than <n> MB`.
 - A file name already used in the project, by a document or by a file in `files/`,
   is refused with `Document <file name> already exists`.
+- `code` also requires, after the checks above:
+  - a file name ending with `.zip` (any case), otherwise
+    `<file name>: a code import takes a .zip file`;
+  - a project profile with `code_sources` (profiles.md), otherwise
+    `Profile <profile> reads no code`, or `Project <name> has no profile` when the
+    project is bound to none.
 - A refused upload writes nothing.
 - Otherwise the file is saved as `projects/<name>/files/<file name>`, the document is
   recorded with status `importing`, and the import starts in the background.
 
 ## Import
+The import of a `docling` document is described here; a `code` archive is imported as
+described in Code archives.
 - A Word document (`.docx`) is normalized first (see Word documents below): docling
   receives a rewritten copy, and the converted document and fragments come from it.
   The original in `files/` is never changed. Other formats are sent byte for byte.
@@ -56,6 +71,7 @@ database; after a restart the import is `Import interrupted`, see Statuses):
 | `sending`    | the start of the import: Word normalization, file sent        |
 | `waiting`    | docling answers `pending`, with its `task_position` if any     |
 | `converting` | docling answers anything else (`started`, or already done)    |
+| `cutting`    | a code archive is sent to `code-ingest`, until it answers     |
 | `storing`    | the result is read; the fragments are being stored            |
 
 - Each stage has the time elapsed since it started, measured by `core`. A new queue
@@ -76,6 +92,7 @@ database; after a restart the import is `Import interrupted`, see Statuses):
   seconds:
   - the wait: from the submission until docling was first seen converting;
   - the conversion: from then until docling's result was read.
+  For a code archive, the wait is 0 and the conversion is the `cutting` stage.
 - A stage that was never seen takes no time.
 - A re-import clears the durations, and the import that follows stores its own.
 - A failed import has none. Documents imported before durations were kept have none.
@@ -120,6 +137,96 @@ sees the numbers and the structure a reader sees (ADR 0007):
 - A `.docx` that cannot be read (not a zip, no `word/document.xml`, invalid XML, a
   part above 256 MB) is sent unchanged; docling then reports its own error if any.
 
+## Code archives
+- `core` sends the archive to `code-ingest` (`POST /v1/cut`) with the `code_sources`
+  of the project's profile at that moment and the limits `MAX_ARCHIVE_FILES` and
+  `MAX_ARCHIVE_MB` (configuration.md). A profile without `code_sources` at that
+  moment fails the import with `Profile <profile> reads no code` (or
+  `Project <name> has no profile`).
+- The time limit `IMPORT_TIMEOUT_MIN` applies to the request; past it the import
+  fails with `Import timed out after <n> min`.
+- The fragments, the counts, the durations and the `imported` status are stored in
+  one transaction. No converted document is stored.
+- Counts of an archive: `file_count` (files cut), `error_count` (files with a syntax
+  error or undecodable bytes) and `skipped_count` (entries not read: folders other
+  than the common top folder, symbolic links, files not selected).
+
+### Reading the archive (`code-ingest`)
+The archive is read in memory; nothing is written to disk and nothing is kept after
+the answer. The import fails with the first of these messages that applies:
+- a language of `include` that `code-ingest` does not cut:
+  `Unknown language: <language>; known: <languages>` (today `python`, `sql`, `text`,
+  `toml`);
+- an entry whose path is absolute, holds `..`, a drive letter or a backslash:
+  `Unsafe path in archive: <entry>`;
+- an encrypted entry: `Cannot read archive: <entry> is encrypted`;
+- more entries than `MAX_ARCHIVE_FILES`: `Archive holds more than <n> files`;
+- the selected files, read in path order, adding up past `MAX_ARCHIVE_MB` once
+  uncompressed (sizes counted while reading, never taken from the archive's
+  headers): `Archive larger than <n> MB once uncompressed`;
+- a selected entry more than 100 times larger uncompressed than compressed:
+  `Suspicious compression ratio: <entry>`;
+- no file selected: `No file in archive matches the profile code sources`;
+- a damaged archive: `Cannot read archive: <reason>`.
+
+A common top folder shared by every entry (`myapp-main/` in a GitHub download) is
+dropped from paths before matching the `code_sources` patterns (profiles.md).
+
+### Cutting
+Each selected file is cut with the rules of its language, files in path order. Text is
+decoded as UTF-8 (for Python, a coding cookie is honoured); undecodable bytes are
+replaced and the file counts in `error_count`.
+
+Every code fragment has a language, a path and lines (from 1, inclusive), headings
+starting with the path, no pages and no `item_refs`. Its text is a header of comment
+lines, then the source lines as they are in the file. The header lines are, in this
+order, those that apply:
+- `# file: <path>, lines <a>-<b>` (always);
+- what the piece is: `# module`, `# class: <name>` (`(in <Outer>)` for a nested
+  class), `# function: <name>` (`(method of <Class>)`, `, async`), `# statement:
+  <KIND> <name>`, `# table: <name>`, `# keys`, `# comments`;
+- `# decorators: <decorator>, ...` and `# calls: <name>, ...` for Python;
+- `# part <i> of <n>` for a split piece;
+- `# syntax errors: lines <a>, <b>...` when the piece holds a syntax error node; its
+  file counts in `error_count`, and the rest of the file is cut as usual.
+
+A piece holds at most 15 000 characters of source; a longer one is split between
+lines into parts with the same headings, each with its own lines. Trailing blank lines
+are left out.
+
+**python**, in source order:
+- **module**: every top-level statement that is not a function or a class
+  (docstring, imports, constants, `app = FastAPI()`...), as one fragment, headings
+  `[path]`. The lines of a function or a class between two such statements are
+  replaced by one line `# ... <n> lines: see <name>`. A file holding only functions
+  and classes has no module fragment; an empty file has one.
+- **function**: each top-level function, decorators included. A nested function
+  stays inside its enclosing function.
+- **class**: each class header: decorators, `class` line, docstring and class-level
+  statements, its methods and nested classes replaced as for the module.
+- **method**: each function defined directly in a class body, decorators included.
+- A class nested in a class is cut like a top-level class, its headings under the
+  outer class.
+- Headings: path, then the classes, then the function
+  (`["app/api/users.py", "UserService", "create"]`).
+- `calls` lists the called names as written (`db.add`, `send_mail`), each once, in
+  order of first appearance, without those of nested functions; calls of anything
+  else than a name or an attribute are left out. It is a hint, not a fact.
+
+**sql**: one fragment per statement, the `;` and the comments right above it
+included. Headings `[path, "<KIND> <name>"]` when the statement creates, alters or
+drops a named object (`"CREATE TABLE users"`, `"ALTER TABLE orders"`), `[path]`
+otherwise. Header line `# statement: <KIND>` with the object's name when there is
+one (`# statement: CREATE TABLE users`, `# statement: INSERT`); text tree-sitter
+cannot parse as a statement is one fragment `# statement: UNPARSED`. Comments after
+the last statement are one fragment `# comments`.
+
+**toml**: the keys before the first table as one fragment (`# keys`, headings
+`[path]`), then one fragment per table and per `[[x]]` entry, headings
+`[path, "<table name>"]`.
+
+**text**: blocks of at most 200 lines, headings `[path]`.
+
 ## Re-import
 - An `imported` or `failed` document can be re-imported. Two cases are refused, and
   nothing changes:
@@ -128,8 +235,10 @@ sees the numbers and the structure a reader sees (ADR 0007):
     `Document <file name> has <n> facts: delete them first`, where `n` counts the
     facts and the relations citing its fragments (see facts.md).
 - In one transaction, the document goes back to `importing`, without error, and its
-  fragments, converted document and durations are deleted. The file kept in `files/` is then
+  fragments, converted document, durations and archive counts are deleted. The file kept in `files/` is then
   imported again in the background, as after an upload.
+- The re-import uses the document's importer; a code archive is cut with the
+  profile's `code_sources` at that moment.
 - The document keeps its id and file name. Its new fragments get new `fragment_id`s;
   the deleted ones are never given again.
 - A re-import that fails ends `failed` like any import, with no fragment.
@@ -171,6 +280,9 @@ Error messages of a failed import:
 - `ingest` refused the request (HTTP 4xx): `ingest answered <HTTP status code>`;
 - `ingest` could not be reached, answered with a server error (HTTP 5xx), or lost the
   task: `Ingest service unavailable`;
+- `code-ingest` refused the archive (HTTP 422): its message (see Code archives);
+  another HTTP 4xx: `code-ingest answered <HTTP status code>`; unreachable, HTTP 5xx
+  or an unreadable answer: `Code ingest service unavailable`;
 - the original file is no longer in `files/`: `Original file missing`;
 - the import went past the time limit: `Import timed out after <n> min`;
 - `core` stopped during the import: `Import interrupted`. At startup, every document
@@ -185,10 +297,13 @@ again, but the document can be re-imported.
 | id          | The `fragment_id`, unique in the project and never given again   |
 | document    | The document it comes from                                       |
 | position    | Order in the document, from 0                                    |
-| text        | docling's chunk text; it starts with the heading path            |
+| text        | docling's chunk text, starting with the heading path; for code, the header and the source lines |
 | headings    | Heading path, outermost first (may be empty)                     |
-| pages       | Page numbers, from 1; empty for formats without pages (HTML...)  |
+| pages       | Page numbers, from 1; empty for formats without pages (HTML, code) |
 | item_refs   | References of docling items (`#/texts/3`, `#/tables/0`...)       |
+| language    | Code only: `python`, `sql`, `toml`, `text`; empty otherwise      |
+| path        | Code only: the file path inside the archive                      |
+| line_start, line_end | Code only: the lines of the file, from 1, inclusive     |
 
 A table is written as triplets after the heading path: each cell as
 `<row header>, <column header> = <cell>`, cells separated by `. `. A table longer than
@@ -231,7 +346,8 @@ headers; docling may also start a part with a stray `| - |` line.
 - Hits are ranked by relevance (bm25, the heading path weighing twice the text);
   equal ranks follow the document order (document id, then position).
 - Each hit gives the `fragment_id`, the document id and file name, the position,
-  the heading path, the pages and a snippet.
+  the heading path, the pages, the code location (language, path, lines) and a
+  snippet.
 - The snippet is at most 300 characters of the fragment text, whitespace runs made one
   space. It starts a little before the match followed by the most matches, matches
   are wrapped in `[` `]`, and `…` marks where the text is cut. A match is never cut.
@@ -250,10 +366,13 @@ headers; docling may also start a part with a stray `| - |` line.
 - The outline of a document lists each distinct heading path once, in order of first
   appearance, with the smallest page of its first fragment and its number of
   fragments. Fragments without heading are left out.
+- The outline is read in pages with `offset` and `limit` (1 to 500, default 500); a
+  page gives its entries, the number of entries in all and the offset of the next
+  page (none after the last entry).
 
 ## Converted document
-- The stored converted document is read as docling returned it (JSON text). A
-  document imported before it was kept has none: reading it fails with
+- The stored converted document is read as docling returned it (JSON text). A code
+  archive, or a document imported before it was kept, has none: reading it fails with
   `No docling JSON: re-import the document`.
 - Its size in bytes (UTF-8) can be known without reading it; a reader can set a
   limit, above which it fails with
@@ -286,7 +405,11 @@ converted document is not.
   deleted (import, re-import, document deletion). Version 6 adds the tables of facts
   (`project_profile`, `run`, `entity`, `fact`, `relation`, see facts.md); documents and
   fragments are left as they are. Version 9 adds the counter `graph_source_version`
-  and the triggers bumping it (graph.md, Rebuild).
+  and the triggers bumping it (graph.md, Rebuild). Version 10 adds
+  `document.importer` (`docling` for every existing document), the archive counts
+  `file_count`, `error_count`, `skipped_count` (empty for docling documents), and
+  `language`, `path`, `line_start`, `line_end` to `fragment` (empty for existing
+  fragments).
 - A database newer than `core` is refused with
   `<path> has schema version <n>; this core knows up to <m>`. As every project
   database is opened at startup (see Statuses), `core` then does not start.

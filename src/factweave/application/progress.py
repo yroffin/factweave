@@ -17,6 +17,8 @@ class ImportStage(StrEnum):
     SENDING = "sending"
     WAITING = "waiting"
     CONVERTING = "converting"
+    CUTTING = "cutting"
+    """code-ingest cuts a code archive."""
     STORING = "storing"
 
 
@@ -78,12 +80,19 @@ class ImportProgressBoard:
             return ImportProgress(entry.stage, entry.queue_position, _seconds(entry.since, now))
 
     def durations(self, project: ProjectName, document_id: int) -> ImportDurations:
-        """Wait and conversion so far: a stage the converter did not report takes no time."""
+        """Wait and conversion so far: a stage the converter did not report takes no time.
+        A code archive never waits: its conversion is the time code-ingest cut it."""
         now = self._clock.now()
         with self._lock:
             started = self._entries[(project, document_id)].started
-            submitted = started.get(ImportStage.WAITING) or started.get(ImportStage.SENDING, now)
-            converting = started.get(ImportStage.CONVERTING, submitted)
+            submitted = (
+                started.get(ImportStage.CUTTING)
+                or started.get(ImportStage.WAITING)
+                or started.get(ImportStage.SENDING, now)
+            )
+            converting = started.get(ImportStage.CONVERTING) or started.get(
+                ImportStage.CUTTING, submitted
+            )
             converted = started.get(ImportStage.STORING, now)
         return ImportDurations(_seconds(submitted, converting), _seconds(converting, converted))
 
@@ -105,3 +114,19 @@ class BoardProgress:
 
     def converting(self) -> None:
         self._board.enter(self._project, self._document_id, ImportStage.CONVERTING)
+
+
+class CodeBoardProgress:
+    """Reports what the code cutter says about one import to the board: it does not
+    queue; converting is cutting."""
+
+    def __init__(self, board: ImportProgressBoard, project: ProjectName, document_id: int) -> None:
+        self._board = board
+        self._project = project
+        self._document_id = document_id
+
+    def waiting(self, queue_position: int | None) -> None:
+        pass
+
+    def converting(self) -> None:
+        self._board.enter(self._project, self._document_id, ImportStage.CUTTING)

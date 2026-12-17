@@ -146,7 +146,7 @@ def test_tender_profile_v2_relations() -> None:
 
 def test_repository_names_and_unknown_profile() -> None:
     repository = YamlProfileRepository(PROFILES)
-    assert repository.names() == ["architecture", "tender"]
+    assert repository.names() == ["architecture", "code_python", "tender"]
     with pytest.raises(ProfileNotFoundError, match="Profile nope not found"):
         repository.get("nope")
 
@@ -253,3 +253,60 @@ def test_only_yaml_files_are_read(tmp_path: Path) -> None:
     write(tmp_path, MINIMAL)
     write(tmp_path, "not a profile", "README.md")
     assert YamlProfileRepository(tmp_path).names() == ["mini"]
+
+
+def test_code_python_profile_loads_with_its_code_sources() -> None:
+    profile = YamlProfileRepository(PROFILES).get("code_python")
+    assert profile.version == 1
+    assert len(profile.entity_types) == 10
+    assert len(profile.relation_types) == 25
+    assert [check.id for check in profile.checks] == [
+        "endpoint_without_handler",
+        "duplicate_route",
+    ]
+    sources = profile.code_sources
+    assert sources is not None
+    assert [(rule.pattern, rule.language) for rule in sources.include] == [
+        ("**/*.py", "python"),
+        ("**/*.sql", "sql"),
+        ("**/pyproject.toml", "toml"),
+        ("**/requirements*.txt", "text"),
+    ]
+    assert "**/.*/**" in sources.exclude
+    assert validate_relation(profile, "HANDLED_BY", "endpoint", "function") == []
+    assert validate_relation(profile, "MAPS_TO", "data_entity", "table") == []
+    assert validate_relation(profile, "HANDLED_BY", "function", "function") != []
+
+
+def test_profiles_without_code_sources_read_no_code() -> None:
+    repository = YamlProfileRepository(PROFILES)
+    assert repository.get("tender").code_sources is None
+    assert repository.get("architecture").code_sources is None
+
+
+CODE_SOURCES = "code_sources:\n  include:\n    - {pattern: '**/*.py', language: python}\n"
+
+
+@pytest.mark.parametrize(
+    ("sources", "key"),
+    [
+        ("code_sources:\n  include: []\n", "code_sources.include"),
+        ("code_sources:\n  include:\n    - {pattern: '*.py'}\n", "code_sources.include.0.language"),
+        (
+            "code_sources:\n  include:\n    - {pattern: '*.py', language: '  '}\n",
+            "code_sources.include.0.language",
+        ),
+        (CODE_SOURCES + "  ignore: []\n", "code_sources.ignore"),
+        (CODE_SOURCES + "  exclude: ['']\n", "code_sources.exclude.0"),
+        (
+            CODE_SOURCES + "  exclude: [" + ", ".join(f"'d{i}/**'" for i in range(100)) + "]\n",
+            "code_sources: at most 100 patterns, got 101",
+        ),
+    ],
+)
+def test_malformed_code_sources_stop_loading(tmp_path: Path, sources: str, key: str) -> None:
+    path = write(tmp_path, MINIMAL + sources)
+    with pytest.raises(ProfileLoadError) as raised:
+        YamlProfileRepository(tmp_path)
+    assert str(path) in str(raised.value)
+    assert key in str(raised.value)

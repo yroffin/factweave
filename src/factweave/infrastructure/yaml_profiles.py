@@ -12,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from pydantic import ValidationError as PydanticValidationError
 
+from factweave.domain.documents import CodeSources, SourceRule
 from factweave.domain.profiles import (
     DURATION_UNIT_VOCABULARY,
     TAX_BASIS_VOCABULARY,
@@ -65,6 +66,19 @@ class _CheckModel(_Strict):
     description: str
 
 
+MAX_SOURCE_PATTERNS = 100
+
+
+class _SourceRuleModel(_Strict):
+    pattern: StrictStr = Field(min_length=1)
+    language: StrictStr = Field(min_length=1)
+
+
+class _CodeSourcesModel(_Strict):
+    include: list[_SourceRuleModel] = Field(min_length=1)
+    exclude: list[StrictStr] = Field(default_factory=list)
+
+
 class _ProfileModel(_Strict):
     profile: str
     version: int
@@ -74,6 +88,22 @@ class _ProfileModel(_Strict):
     entity_types: dict[str, _EntityTypeModel]
     relation_types: dict[str, _RelationTypeModel] = Field(default_factory=dict)
     checks: list[_CheckModel] = Field(default_factory=list)
+    code_sources: _CodeSourcesModel | None = None
+
+
+def _code_sources_errors(sources: _CodeSourcesModel) -> list[str]:
+    errors: list[str] = []
+    for index, rule in enumerate(sources.include):
+        for key in ("pattern", "language"):
+            if not getattr(rule, key).strip():
+                errors.append(f"code_sources.include.{index}.{key}: must not be blank")
+    for index, pattern in enumerate(sources.exclude):
+        if not pattern.strip():
+            errors.append(f"code_sources.exclude.{index}: must not be blank")
+    count = len(sources.include) + len(sources.exclude)
+    if count > MAX_SOURCE_PATTERNS:
+        errors.append(f"code_sources: at most {MAX_SOURCE_PATTERNS} patterns, got {count}")
+    return errors
 
 
 def _consistency_errors(model: _ProfileModel) -> list[str]:
@@ -120,6 +150,8 @@ def _consistency_errors(model: _ProfileModel) -> list[str]:
             errors.append(
                 f"relation_types.{relation_name}.target: unknown entity type {relation.target!r}"
             )
+    if model.code_sources is not None:
+        errors.extend(_code_sources_errors(model.code_sources))
     seen: set[str] = set()
     for index, check in enumerate(model.checks):
         if check.id in seen:
@@ -169,6 +201,16 @@ def _to_domain(model: _ProfileModel) -> Profile:
             CheckSpec(check.id, check.severity, check.description) for check in model.checks
         ),
         method=tuple(model.method),
+        code_sources=(
+            None
+            if model.code_sources is None
+            else CodeSources(
+                include=tuple(
+                    SourceRule(rule.pattern, rule.language) for rule in model.code_sources.include
+                ),
+                exclude=tuple(model.code_sources.exclude),
+            )
+        ),
     )
 
 

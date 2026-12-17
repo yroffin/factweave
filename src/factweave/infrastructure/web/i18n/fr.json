@@ -27,6 +27,7 @@
     "range": "{first}–{last} sur {total}",
     "fragment_ref": "{document} #{fragment_id}",
     "pages": "p. {pages}",
+    "lines": "{path}:{start}-{end}",
     "project_name": "Nom du projet"
   },
   "status": {
@@ -59,7 +60,8 @@
     "rows": {"one": "{count} ligne", "other": "{count} lignes"},
     "nodes": {"one": "{count} nœud", "other": "{count} nœuds"},
     "edges": {"one": "{count} arête", "other": "{count} arêtes"},
-    "passages": {"one": "{count} passage", "other": "{count} passages"}
+    "passages": {"one": "{count} passage", "other": "{count} passages"},
+    "files": {"one": "{count} fichier", "other": "{count} fichiers"}
   },
   "durations": {
     "seconds": "{seconds} s",
@@ -71,6 +73,7 @@
     "waiting": "en attente · {elapsed}",
     "waiting_position": "en attente (position {position}) · {elapsed}",
     "converting": "conversion · {elapsed}",
+    "cutting": "découpage · {elapsed}",
     "storing": "enregistrement"
   },
   "shell": {
@@ -117,7 +120,10 @@
     "type": "Type",
     "required": "Obligatoire",
     "implemented": "implémenté",
-    "not_implemented": "non implémenté"
+    "not_implemented": "non implémenté",
+    "code_sources": "Sources de code",
+    "code_include": "Lus",
+    "code_exclude": "Ignorés"
   },
   "document": {
     "mode_all": "Tous les fragments",
@@ -234,6 +240,9 @@
     "DocumentAlreadyExistsError": "Le document {file_name} existe déjà",
     "InvalidDocumentNameError": "Nom de fichier invalide : {name}",
     "FileTooLargeError": "Fichier de plus de {max_mb} Mo",
+    "NotACodeArchiveError": "{file_name} : un import de code demande un fichier .zip",
+    "ProfileReadsNoCodeError": "Le profil {profile} ne lit pas de code",
+    "ProjectWithoutProfileError": "Le projet {project} n'a pas de profil",
     "DocumentImportingError": "Le document {file_name} est déjà en cours d'import",
     "DocumentIsImportingError": "Le document {file_name} est en cours d'import",
     "DocumentCitedError": "Le document {file_name} est cité par {count} faits : supprimez-les d'abord",
@@ -313,7 +322,12 @@
     "see_alerts": "Voir les alertes"
   },
   "documents": {
-    "drop": "Déposez vos fichiers ici ou cliquez pour les choisir",
+    "drop": "Déposez vos documents ici (PDF, Word, HTML…) ou cliquez pour les choisir",
+    "drop_code": "Déposez votre archive de code (.zip) ici ou cliquez pour la choisir",
+    "zone_documents": "Documents",
+    "zone_code": "Code",
+    "reads": "Lit : {languages}",
+    "archive_details": "Fichiers avec erreurs de syntaxe : {errors} · entrées ignorées : {skipped}",
     "max_size": "Jusqu'à {max_mb} Mo par fichier",
     "actions": "Actions"
   },
@@ -335,6 +349,7 @@
     "reject_value_title": "Rejeter cette valeur ?",
     "already_reviewed": "Déjà relu : annulez d'abord",
     "source": "{document}, p. {pages}",
+    "source_code": "{document} · {path}:{start}-{end}",
     "source_tooltip": "exécution {run_id} · #{fragment_id}",
     "links": "Liens",
     "different_values": "Valeurs différentes",

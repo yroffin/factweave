@@ -24,6 +24,7 @@ from factweave.domain.profiles import ProfileNotFoundError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.facts_page import checks_summary
 from factweave.infrastructure.web.i18n import error_text, t, tn
+from factweave.infrastructure.web.names import source_text
 from factweave.infrastructure.web.project_header import ProjectHeader, Tab, breadcrumb
 from factweave.infrastructure.web.sources import show_source, source_panel
 from factweave.infrastructure.web.theme import card, page_column
@@ -269,7 +270,9 @@ class AlertsPage:
                             "common.fragment_ref",
                             document=fact.document_name,
                             fragment_id=fact.fragment_id,
-                        ),
+                        )
+                        if fact.code is None
+                        else source_text(fact.document_name, (), fact.code),
                         icon="description",
                         on_click=partial(actions.open_source, fact),
                     ).props("flat dense no-caps size=sm").classes("text-indigo-600 font-mono").mark(

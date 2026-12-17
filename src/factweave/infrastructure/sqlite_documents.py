@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from factweave.domain.documents import (
+    ArchiveCounts,
+    CodeLocation,
     Document,
     DocumentCitedError,
     DocumentFileName,
@@ -23,6 +25,7 @@ from factweave.domain.documents import (
     FragmentQuery,
     FragmentSource,
     ImportDurations,
+    Importer,
     SearchHit,
     SearchPage,
     StoredFragment,
@@ -247,6 +250,19 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         *_bump_graph_source("relation"),
         *_bump_graph_source("alert"),
     ),
+    (
+        # Code archives (spec: Code archives): what imports a document, what its archive
+        # held, and where each fragment of an archive sits. NULL for docling.
+        "ALTER TABLE document ADD COLUMN importer TEXT NOT NULL DEFAULT 'docling'"
+        " CHECK (importer IN ('docling', 'code'))",
+        "ALTER TABLE document ADD COLUMN file_count INTEGER",
+        "ALTER TABLE document ADD COLUMN error_count INTEGER",
+        "ALTER TABLE document ADD COLUMN skipped_count INTEGER",
+        "ALTER TABLE fragment ADD COLUMN language TEXT",
+        "ALTER TABLE fragment ADD COLUMN path TEXT",
+        "ALTER TABLE fragment ADD COLUMN line_start INTEGER",
+        "ALTER TABLE fragment ADD COLUMN line_end INTEGER",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 
@@ -255,8 +271,13 @@ _DOCUMENT_COLUMNS = """
     d.converted_seconds,
     (SELECT COUNT(*) FROM fragment f WHERE f.document_id = d.id),
     (SELECT COALESCE(MAX(p.value), 0) FROM fragment f, json_each(f.pages) p
-     WHERE f.document_id = d.id)
+     WHERE f.document_id = d.id),
+    d.importer, d.file_count, d.error_count, d.skipped_count
 """
+_FRAGMENT_COLUMNS = (
+    "f.id, f.position, f.text, f.headings, f.pages, f.item_refs, f.language, f.path,"
+    " f.line_start, f.line_end"
+)
 
 
 def _document(row: tuple[Any, ...]) -> Document:
@@ -269,11 +290,20 @@ def _document(row: tuple[Any, ...]) -> Document:
         fragment_count=row[7],
         page_count=row[8],
         durations=None if row[5] is None or row[6] is None else ImportDurations(row[5], row[6]),
+        importer=Importer(row[9]),
+        archive=None if row[10] is None else ArchiveCounts(row[10], row[11], row[12]),
     )
 
 
+def _code(row: Sequence[Any]) -> CodeLocation | None:
+    """A code location from the columns language, path, line_start, line_end."""
+    if row[0] is None:
+        return None
+    return CodeLocation(row[0], row[1], row[2], row[3])
+
+
 def _stored_fragment(row: tuple[Any, ...]) -> StoredFragment:
-    """A fragment from the columns id, position, text, headings, pages, item_refs."""
+    """A fragment from the columns of _FRAGMENT_COLUMNS."""
     return StoredFragment(
         id=row[0],
         fragment=Fragment(
@@ -282,6 +312,7 @@ def _stored_fragment(row: tuple[Any, ...]) -> StoredFragment:
             headings=tuple(json.loads(row[3])),
             pages=tuple(json.loads(row[4])),
             item_refs=tuple(json.loads(row[5])),
+            code=_code(row[6:10]),
         ),
     )
 
@@ -392,12 +423,22 @@ class SqliteDocumentStore:
         return write_transaction(self._path(project))
 
     def add(
-        self, project: ProjectName, file_name: DocumentFileName, imported_at: datetime
+        self,
+        project: ProjectName,
+        file_name: DocumentFileName,
+        imported_at: datetime,
+        importer: Importer = Importer.DOCLING,
     ) -> Document:
         with self._transaction(project) as connection:
             cursor = connection.execute(
-                "INSERT INTO document (file_name, status, imported_at) VALUES (?, ?, ?)",
-                (file_name.value, DocumentStatus.IMPORTING.value, imported_at.isoformat()),
+                "INSERT INTO document (file_name, status, imported_at, importer)"
+                " VALUES (?, ?, ?, ?)",
+                (
+                    file_name.value,
+                    DocumentStatus.IMPORTING.value,
+                    imported_at.isoformat(),
+                    importer.value,
+                ),
             )
             document_id = cursor.lastrowid
         assert document_id is not None
@@ -409,6 +450,7 @@ class SqliteDocumentStore:
             imported_at=imported_at,
             fragment_count=0,
             page_count=0,
+            importer=importer,
         )
 
     def exists(self, project: ProjectName, file_name: DocumentFileName) -> bool:
@@ -465,7 +507,7 @@ class SqliteDocumentStore:
         with self._connect(project) as connection:
             rows = connection.execute(
                 f"""
-                SELECT f.id, f.position, f.text, f.headings, f.pages, f.item_refs
+                SELECT {_FRAGMENT_COLUMNS}
                 FROM fragment f WHERE f.document_id = ?{where}
                 ORDER BY f.position LIMIT ? OFFSET ?
                 """,
@@ -525,7 +567,8 @@ class SqliteDocumentStore:
             rows = connection.execute(
                 f"""
                 SELECT f.id, f.document_id, d.file_name, f.position, f.headings, f.pages,
-                    highlight(fragment_fts, 0, ?, ?)
+                    highlight(fragment_fts, 0, ?, ?), f.language, f.path, f.line_start,
+                    f.line_end
                 FROM {tables} JOIN document d ON d.id = f.document_id
                 WHERE {where}
                 ORDER BY bm25(fragment_fts, 1.0, 2.0), f.document_id, f.position
@@ -542,6 +585,7 @@ class SqliteDocumentStore:
                 headings=tuple(json.loads(row[4])),
                 pages=tuple(json.loads(row[5])),
                 snippet=snippet(row[6]),
+                code=_code(row[7:11]),
             )
             for row in rows
         ]
@@ -556,7 +600,7 @@ class SqliteDocumentStore:
         with self._connect(project) as connection:
             rows = connection.execute(
                 f"""
-                SELECT f.id, f.position, f.text, f.headings, f.pages, f.item_refs
+                SELECT {_FRAGMENT_COLUMNS}
                 FROM fragment f WHERE f.id IN ({", ".join("?" * len(fragment_ids))})
                 """,
                 list(fragment_ids),
@@ -571,27 +615,33 @@ class SqliteDocumentStore:
         with self._connect(project) as connection:
             rows = connection.execute(
                 f"""
-                SELECT f.id, d.id, d.file_name, f.pages
+                SELECT f.id, d.id, d.file_name, f.pages, f.language, f.path, f.line_start,
+                    f.line_end
                 FROM fragment f JOIN document d ON d.id = f.document_id
                 WHERE f.id IN ({", ".join("?" * len(fragment_ids))})
                 """,
                 list(fragment_ids),
             ).fetchall()
-        return [FragmentSource(row[0], row[1], row[2], tuple(json.loads(row[3]))) for row in rows]
+        return [
+            FragmentSource(row[0], row[1], row[2], tuple(json.loads(row[3])), _code(row[4:8]))
+            for row in rows
+        ]
 
     def complete(
         self,
         project: ProjectName,
         document_id: int,
         fragments: Sequence[Fragment],
-        docling_json: str,
+        docling_json: str | None,
         durations: ImportDurations | None = None,
+        archive: ArchiveCounts | None = None,
     ) -> None:
         with self._transaction(project) as connection:
             connection.executemany(
                 """
-                INSERT INTO fragment (document_id, position, text, headings, pages, item_refs)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO fragment (document_id, position, text, headings, pages, item_refs,
+                    language, path, line_start, line_end)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -601,24 +651,38 @@ class SqliteDocumentStore:
                         json.dumps(list(fragment.headings), ensure_ascii=False),
                         json.dumps(list(fragment.pages)),
                         json.dumps(list(fragment.item_refs)),
+                        *(
+                            (None, None, None, None)
+                            if fragment.code is None
+                            else (
+                                fragment.code.language,
+                                fragment.code.path,
+                                fragment.code.line_start,
+                                fragment.code.line_end,
+                            )
+                        ),
                     )
                     for fragment in fragments
                 ],
             )
-            connection.execute(
-                "INSERT INTO docling_document (document_id, json) VALUES (?, ?)",
-                (document_id, docling_json),
-            )
+            if docling_json is not None:
+                connection.execute(
+                    "INSERT INTO docling_document (document_id, json) VALUES (?, ?)",
+                    (document_id, docling_json),
+                )
             connection.execute(
                 """
                 UPDATE document SET status = ?, error = NULL, waited_seconds = ?,
-                    converted_seconds = ?
+                    converted_seconds = ?, file_count = ?, error_count = ?, skipped_count = ?
                 WHERE id = ?
                 """,
                 (
                     DocumentStatus.IMPORTED.value,
                     None if durations is None else durations.waited_seconds,
                     None if durations is None else durations.converted_seconds,
+                    None if archive is None else archive.file_count,
+                    None if archive is None else archive.error_count,
+                    None if archive is None else archive.skipped_count,
                     document_id,
                 ),
             )
@@ -659,7 +723,8 @@ class SqliteDocumentStore:
             connection.execute(
                 """
                 UPDATE document SET status = ?, error = NULL, waited_seconds = NULL,
-                    converted_seconds = NULL
+                    converted_seconds = NULL, file_count = NULL, error_count = NULL,
+                    skipped_count = NULL
                 WHERE id = ?
                 """,
                 (DocumentStatus.IMPORTING.value, document_id),

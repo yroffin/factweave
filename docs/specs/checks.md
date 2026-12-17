@@ -13,7 +13,8 @@ remunerated in another. Checks read facts and relations and write only alerts.
   id declared for that profile, or else the generic implementation of that id, which
   serves every profile. Two profiles may so reuse a check id with different rules;
   one never runs the code of another's.
-- In `core`, `conflicting_values` is generic; every other implemented check serves
+- In `core`, `conflicting_values` is generic; `endpoint_without_handler` and
+  `duplicate_route` serve `code_python`; every other implemented check serves
   `tender` only.
 - A check of a profile with no implementation for it is logged once per profile when
   `core` starts, as a warning (`Check tender.unresolved_reference has no
@@ -33,8 +34,9 @@ remunerated in another. Checks read facts and relations and write only alerts.
   reports it.
 
 ## Implemented checks
-Sources in messages are `<file name> p. <pages>` (`<file name> #<fragment id>` for a
-fragment without pages); several sources are joined by `, `. Numbers are written
+Sources in messages are `<file name> p. <pages>`, `<file name> <path>:<line start>-<line end>`
+for a fragment of a code archive, `<file name> #<fragment id>` for another fragment
+without pages; several sources are joined by `, `. Numbers are written
 without a useless decimal part (`40`, `12.5`). The severity is the profile's unless
 the rule says otherwise. Below, `<…>` stands for the data.
 
@@ -48,11 +50,14 @@ the rule says otherwise. Below, `<…>` stands for the data.
 | `cited_document_missing_from_dce` | A `dce_document` is the target of a `REFERS_TO` and of no `INCLUDES`. The alert cites the document's facts and names the referring entities. | `Document <label> (<sources>) is referred to by <labels> but not listed in the DCE` |
 | `deadline_order` | Each date (`at` or `date`) of a milestone of kind `questions_deadline` is before each date of a milestone of kind `submission_deadline`. Two times compare as times; a date against a time compares days (same day: no alert); two dates must differ. | `Questions deadline <value> (<source>) is not before the submission deadline <value> (<source>)` |
 | `tax_basis_mismatch` | A price criterion is a criterion whose label (entity label, `label` or `scoring_formula`, value or raw text) contains the word `prix` or `price` (case and accents ignored). When one of its `label` or `scoring_formula` facts states `HT` or `TTC` (as a word) and an `estimated_amount` of the consultation or of a lot has unit `HT` or `TTC` not among them, one alert per such pair. | `Estimated amount <value> <unit> (<source>) but price criterion <label> in <HT \| TTC> (<source>)` |
+| `endpoint_without_handler` | An `endpoint` is the source of no `HANDLED_BY`. The alert cites its `method` and `route` facts (all its facts when it has neither). | `Endpoint <method> <route> has no handler (<sources>)` (the entity label when it has no method or route) |
+| `duplicate_route` | `endpoint` entities with a `method` and a `route` are grouped by their first method and route value, compared as stored. A group of 2 endpoints or more raises one alert citing their method and route facts. | `Route <method> <route> is declared by <n> endpoints: <sources>` |
 | `reference_varies` | The `reference` facts of the consultation entities give more than one value, compared as stored (case and inner spaces count). | `Consultation reference varies: <value> (<sources>), <value> (<sources>)` |
 
 Not implemented for `tender` (logged at startup): `required_document_without_listing`
 and `unresolved_reference`. For `architecture`, only `conflicting_values` is
-implemented; its 10 other checks are logged and skipped.
+implemented; its 10 other checks are logged and skipped. Both checks of `code_python`
+are implemented.
 
 ## Alerts
 An alert has: its check id, its severity, its message, the facts that produce it (at

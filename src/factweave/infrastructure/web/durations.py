@@ -24,4 +24,6 @@ def format_progress(progress: ImportProgress) -> str:
         return t("progress.waiting_position", position=progress.queue_position, elapsed=elapsed)
     if progress.stage is ImportStage.CONVERTING:
         return t("progress.converting", elapsed=elapsed)
+    if progress.stage is ImportStage.CUTTING:
+        return t("progress.cutting", elapsed=elapsed)
     return t(f"progress.{progress.stage.value}")

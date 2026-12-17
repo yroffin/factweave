@@ -11,6 +11,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Protocol
 
+from factweave.domain.documents import CodeLocation
 from factweave.domain.facts import FactStatus
 from factweave.domain.profiles import CheckSpec, Profile
 from factweave.domain.projects import ProjectName
@@ -70,6 +71,8 @@ class AlertFact:
     status: FactStatus
     """As now: a fact may be reviewed after the run."""
     raw_text: str | None = None
+    code: CodeLocation | None = None
+    """Where the cited fragment sits in a code archive; None for a docling fragment."""
 
 
 @dataclass(frozen=True)

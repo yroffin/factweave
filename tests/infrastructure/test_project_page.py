@@ -325,7 +325,9 @@ async def test_upload_texts_in_english_and_french(make_ui: MakeUi) -> None:
     demo_project(world)
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo/documents")
-        await user.should_see("Drop your files here or click to choose them", marker="drop-zone")
+        await user.should_see(
+            "Drop your documents here (PDF, Word, HTML...) or click to choose them"
+        )
         await user.should_see("Up to 100 MB per file", marker="max-size")
         element = upload_element(user)
         assert not element.props["label"]
@@ -333,7 +335,7 @@ async def test_upload_texts_in_english_and_french(make_ui: MakeUi) -> None:
         # The header slot replaces Quasar's (file count and 0.0B / 0.00%).
         assert "header" in element.slots
     assert TRANSLATOR.entry(Language.FR, "documents.drop") == (
-        "Déposez vos fichiers ici ou cliquez pour les choisir"
+        "Déposez vos documents ici (PDF, Word, HTML…) ou cliquez pour les choisir"
     )
     assert TRANSLATOR.entry(Language.FR, "documents.max_size") == "Jusqu'à {max_mb} Mo par fichier"
 

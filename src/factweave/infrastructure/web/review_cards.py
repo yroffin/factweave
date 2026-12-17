@@ -103,7 +103,7 @@ def _source_button(
         return
     with (
         ui.button(
-            source_text(source.document_name, source.pages),
+            source_text(source.document_name, source.pages, source.code),
             icon="description",
             on_click=partial(
                 actions.open_source,

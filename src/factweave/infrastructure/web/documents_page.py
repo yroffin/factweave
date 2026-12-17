@@ -13,11 +13,14 @@ from factweave.application.documents import (
     ImportDocument,
     ListDocuments,
     OpenProject,
+    ReadProjectCodeSources,
     ReimportDocument,
     UploadDocument,
 )
 from factweave.application.progress import ImportProgressBoard
 from factweave.domain.documents import (
+    CODE_ARCHIVE_SUFFIX,
+    CodeSources,
     Document,
     DocumentAlreadyExistsError,
     DocumentCitedError,
@@ -27,8 +30,11 @@ from factweave.domain.documents import (
     DocumentNotFoundError,
     DocumentStatus,
     FileTooLargeError,
+    Importer,
     InvalidDocumentNameError,
+    NotACodeArchiveError,
 )
+from factweave.domain.profiles import ProfileReadsNoCodeError, ProjectWithoutProfileError
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration, format_progress
 from factweave.infrastructure.web.i18n import error_text, t, tn
@@ -62,6 +68,17 @@ _REJECTED_JS = """(entries) => {
 
 _ADDED_JS = "() => emit(window.__factweaveRejected === true)"
 
+_NOT_ACCEPTED = "accept"
+"""Quasar's reason for a file the `accept` filter of the code zone refuses."""
+
+_LANGUAGE_NAMES = {"python": "Python", "sql": "SQL", "toml": "TOML"}
+
+
+def language_names(sources: CodeSources) -> str:
+    """`Python, SQL, TOML, text`: the languages a profile reads, in its order."""
+    names = dict.fromkeys(_LANGUAGE_NAMES.get(r.language, r.language) for r in sources.include)
+    return ", ".join(names)
+
 
 @dataclass(frozen=True)
 class _RejectedFile:
@@ -91,6 +108,7 @@ class DocumentsPageUseCases:
     reimport_document: ReimportDocument
     delete_document: DeleteDocument
     import_progress: ImportProgressBoard
+    read_code_sources: ReadProjectCodeSources
 
 
 class DocumentsPage:
@@ -106,6 +124,7 @@ class DocumentsPage:
         self._reimport_document = use_cases.reimport_document
         self._delete_document = use_cases.delete_document
         self._import_progress = use_cases.import_progress
+        self._read_code_sources = use_cases.read_code_sources
         self._header = header
         self._max_upload_mb = max_upload_mb
 
@@ -183,98 +202,143 @@ class DocumentsPage:
             last_snapshot = self._fill_documents(
                 project, documents, reimport, delete, self._rows(project)
             )
-            with upload_box:
-                upload_order = asyncio.Lock()
-                refusals = ui.column().classes("w-full gap-1").mark("upload-errors")
-
-                def show_refusal(text: str) -> None:
-                    with refusals:
-                        ui.label(text).classes("text-sm text-negative").mark("upload-error")
-
-                def too_large(file_name: str) -> str:
-                    return t(
-                        "project.upload_refused",
-                        file_name=file_name,
-                        error=error_text(FileTooLargeError(self._max_upload_mb)),
+            code_sources = self._read_code_sources.find(project)
+            upload_order = asyncio.Lock()  # files reach core in the order they were sent
+            with (
+                upload_box,
+                ui.element("div").classes(
+                    "w-full grid gap-3 md:grid-cols-2" if code_sources else "w-full"
+                ),
+            ):
+                self._drop_zone(project, Importer.DOCLING, upload_order, start_import)
+                if code_sources is not None:
+                    self._drop_zone(
+                        project, Importer.CODE, upload_order, start_import, code_sources
                     )
-
-                async def on_upload(event: events.UploadEventArguments) -> None:
-                    # One call per file: the browser sends each file of a batch on its own.
-                    # The lock keeps the files in the order they reached core.
-                    async with upload_order:
-                        content = await event.file.read()
-                        try:
-                            document = await run.io_bound(
-                                self._upload_document.execute, project, event.file.name, content
-                            )
-                        except FileTooLargeError:
-                            document = None
-                            refusal = too_large(event.file.name)
-                        except (
-                            DocumentAlreadyExistsError,
-                            InvalidDocumentNameError,
-                            ProjectNotFoundError,
-                        ) as error:
-                            document = None
-                            refusal = error_text(error)
-                    if document is None:
-                        show_refusal(refusal)
-                        return
-                    start_import(document)
-
-                def on_rejected(event: events.GenericEventArguments) -> None:
-                    # The browser refused files of a new pick before sending any of them.
-                    refusals.clear()
-                    for rejected in _rejected_files(event.args):
-                        if rejected.reason == _DUPLICATE:
-                            # Not a DocumentFileName: any name the browser sends must show.
-                            show_refusal(
-                                t("errors.DocumentAlreadyExistsError", file_name=rejected.name)
-                            )
-                        else:  # max-file-size: the only other limit the control sets
-                            show_refusal(too_large(rejected.name))
-
-                def on_added(event: events.GenericEventArguments) -> None:
-                    # A new pick: its refusals, if any, were just shown by on_rejected.
-                    if event.args is not True:
-                        refusals.clear()
-
-                upload = (
-                    ui.upload(
-                        multiple=True,
-                        auto_upload=True,
-                        max_file_size=self._max_upload_mb * 1024 * 1024,
-                        on_upload=on_upload,
-                    )
-                    .on("rejected", on_rejected, js_handler=_REJECTED_JS)
-                    .on("added", on_added, js_handler=_ADDED_JS)
-                    .props("flat")
-                    .classes("w-full fw-drop-zone")
-                    .mark("upload")
-                )
-                # The header is the drop zone: the whole control takes dropped files, and
-                # the add trigger (Quasar's file input, over the whole header) opens the
-                # picker on a click. Quasar's own header (0.0B / 0.00%) is replaced.
-                with (
-                    upload.add_slot("header"),
-                    ui.column()
-                    .classes(
-                        "relative w-full items-center gap-1 py-6 cursor-pointer text-slate-500 "
-                        "hover:text-indigo-600"
-                    )
-                    .mark("drop-zone"),
-                ):
-                    ui.element("q-uploader-add-trigger")
-                    ui.icon("upload_file", size="lg").classes("text-indigo-400")
-                    ui.label(t("documents.drop")).classes("text-sm font-medium")
-                    ui.label(t("documents.max_size", max_mb=self._max_upload_mb)).classes(
-                        "text-xs text-slate-400"
-                    ).mark("max-size")
-                refusals.move(upload_box)
-                # Cleared once the whole batch is sent; never after one file, which would
-                # abort the others.
-                upload.on("finish", upload.reset, args=[])
             ui.timer(REFRESH_SECONDS, refresh_if_changed)
+
+    def _drop_zone(
+        self,
+        project: ProjectName,
+        importer: Importer,
+        upload_order: asyncio.Lock,
+        start_import: Callable[[Document], None],
+        code_sources: CodeSources | None = None,
+    ) -> None:
+        """A drop zone sending its files to one importer; the refused files are listed
+        under it."""
+        code = importer is Importer.CODE
+        prefix = "code-" if code else ""
+        zone = ui.column().classes("w-full gap-2 min-w-0")
+        with zone:
+            refusals = ui.column().classes("w-full gap-1").mark(f"{prefix}upload-errors")
+
+        def show_refusal(text: str) -> None:
+            with refusals:
+                ui.label(text).classes("text-sm text-negative").mark(f"{prefix}upload-error")
+
+        def too_large(file_name: str) -> str:
+            return t(
+                "project.upload_refused",
+                file_name=file_name,
+                error=error_text(FileTooLargeError(self._max_upload_mb)),
+            )
+
+        async def on_upload(event: events.UploadEventArguments) -> None:
+            # One call per file: the browser sends each file of a batch on its own. The
+            # lock keeps the files in the order they reached core.
+            async with upload_order:
+                content = await event.file.read()
+                try:
+                    document = await run.io_bound(
+                        self._upload_document.execute,
+                        project,
+                        event.file.name,
+                        content,
+                        importer,
+                    )
+                except FileTooLargeError:
+                    document = None
+                    refusal = too_large(event.file.name)
+                except (
+                    DocumentAlreadyExistsError,
+                    InvalidDocumentNameError,
+                    ProjectNotFoundError,
+                    NotACodeArchiveError,
+                    ProfileReadsNoCodeError,
+                    ProjectWithoutProfileError,
+                ) as error:
+                    document = None
+                    refusal = error_text(error)
+            if document is None:
+                show_refusal(refusal)
+                return
+            start_import(document)
+
+        def on_rejected(event: events.GenericEventArguments) -> None:
+            # The browser refused files of a new pick before sending any of them.
+            refusals.clear()
+            for rejected in _rejected_files(event.args):
+                if rejected.reason == _DUPLICATE:
+                    # Not a DocumentFileName: any name the browser sends must show.
+                    show_refusal(t("errors.DocumentAlreadyExistsError", file_name=rejected.name))
+                elif rejected.reason == _NOT_ACCEPTED:
+                    show_refusal(t("errors.NotACodeArchiveError", file_name=rejected.name))
+                else:  # max-file-size
+                    show_refusal(too_large(rejected.name))
+
+        def on_added(event: events.GenericEventArguments) -> None:
+            # A new pick: its refusals, if any, were just shown by on_rejected.
+            if event.args is not True:
+                refusals.clear()
+
+        with zone:
+            upload = (
+                ui.upload(
+                    multiple=True,
+                    auto_upload=True,
+                    max_file_size=self._max_upload_mb * 1024 * 1024,
+                    on_upload=on_upload,
+                )
+                .on("rejected", on_rejected, js_handler=_REJECTED_JS)
+                .on("added", on_added, js_handler=_ADDED_JS)
+                .props("flat" + (f' accept="{CODE_ARCHIVE_SUFFIX}"' if code else ""))
+                .classes("w-full fw-drop-zone")
+                .mark(f"{prefix}upload")
+            )
+            # The header is the drop zone: the whole control takes dropped files, and the
+            # add trigger (Quasar's file input, over the whole header) opens the picker on
+            # a click. Quasar's own header (0.0B / 0.00%) is replaced.
+            with (
+                upload.add_slot("header"),
+                ui.column()
+                .classes(
+                    "relative w-full items-center gap-1 py-6 cursor-pointer text-slate-500 "
+                    "hover:text-indigo-600"
+                )
+                .mark(f"{prefix}drop-zone"),
+            ):
+                ui.element("q-uploader-add-trigger")
+                ui.icon("folder_zip" if code else "upload_file", size="lg").classes(
+                    "text-indigo-400"
+                )
+                ui.label(t("documents.zone_code" if code else "documents.zone_documents")).classes(
+                    "text-xs font-semibold uppercase tracking-wider text-slate-400"
+                )
+                ui.label(t("documents.drop_code" if code else "documents.drop")).classes(
+                    "text-sm font-medium text-center"
+                )
+                ui.label(t("documents.max_size", max_mb=self._max_upload_mb)).classes(
+                    "text-xs text-slate-400"
+                ).mark(f"{prefix}max-size")
+                if code_sources is not None:
+                    ui.label(t("documents.reads", languages=language_names(code_sources))).classes(
+                        "text-xs text-slate-400"
+                    ).mark("code-languages")
+            refusals.move(zone)
+            # Cleared once the whole batch is sent; never after one file, which would
+            # abort the others.
+            upload.on("finish", upload.reset, args=[])
 
     def _rows(self, project: ProjectName) -> _DocumentsSnapshot:
         rows = []
@@ -313,7 +377,10 @@ class DocumentsPage:
                     .mark("document")
                 ):
                     with ui.row().classes("items-center gap-3 min-w-0 grow flex-wrap"):
-                        ui.icon("description", size="sm").classes("text-slate-400 shrink-0")
+                        code = document.importer is Importer.CODE
+                        ui.icon("folder_zip" if code else "description", size="sm").classes(
+                            "text-slate-400 shrink-0"
+                        ).mark("code-archive-icon" if code else "document-icon")
                         if document.status is DocumentStatus.IMPORTED:
                             ui.link(
                                 str(document.file_name),
@@ -338,9 +405,24 @@ class DocumentsPage:
                                 "import-stage"
                             )
                         if document.status is DocumentStatus.IMPORTED:
-                            ui.label(tn("counts.passages", document.fragment_count)).classes(
-                                "text-xs text-slate-500 tabular-nums"
-                            ).mark("fragment-count")
+                            counts = tn("counts.passages", document.fragment_count)
+                            archive = document.archive
+                            if archive is not None:
+                                counts = tn("counts.files", archive.file_count) + " · " + counts
+                            count_label = (
+                                ui.label(counts)
+                                .classes("text-xs text-slate-500 tabular-nums")
+                                .mark("fragment-count")
+                            )
+                            if archive is not None:
+                                with count_label:
+                                    ui.tooltip(
+                                        t(
+                                            "documents.archive_details",
+                                            errors=archive.error_count,
+                                            skipped=archive.skipped_count,
+                                        )
+                                    ).mark("archive-details")
                         if document.error:
                             ui.label(document.error).classes("text-xs text-negative").mark(
                                 "document-error"

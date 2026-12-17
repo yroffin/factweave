@@ -3,6 +3,7 @@ stored)."""
 
 from nicegui import ui
 
+from factweave.domain.documents import CodeLocation
 from factweave.infrastructure.web.i18n import t
 
 
@@ -20,8 +21,24 @@ def name_label(name: str, classes: str = "") -> ui.label:
     return label
 
 
-def source_text(document_name: str, pages: tuple[int, ...]) -> str:
-    """`rc.pdf, p. 2, 3`, or the file name alone when the fragment has no page."""
+def source_text(
+    document_name: str, pages: tuple[int, ...], code: CodeLocation | None = None
+) -> str:
+    """`rc.pdf, p. 2, 3`, `app.zip · app/api.py:12-30` in a code archive, or the file
+    name alone when the fragment has no page."""
+    if code is not None:
+        return t(
+            "review.source_code",
+            document=document_name,
+            path=code.path,
+            start=code.line_start,
+            end=code.line_end,
+        )
     if not pages:
         return document_name
     return t("review.source", document=document_name, pages=", ".join(str(page) for page in pages))
+
+
+def lines_text(code: CodeLocation) -> str:
+    """`app/api.py:12-30`."""
+    return t("common.lines", path=code.path, start=code.line_start, end=code.line_end)

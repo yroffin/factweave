@@ -431,7 +431,9 @@ async def test_the_new_pages_open_in_french(make_ui: MakeUi, french: None) -> No
         tabs = {e.text for e in user.find(marker="tab").elements if isinstance(e, ui.link)}
         assert tabs == {"Vue d'ensemble", "Documents", "À relire (18)", "Alertes", "Graphe"}
         await user.open("/projects/demo/documents")
-        await user.should_see("Déposez vos fichiers ici ou cliquez pour les choisir")
+        await user.should_see(
+            "Déposez vos documents ici (PDF, Word, HTML…) ou cliquez pour les choisir"
+        )
         await until(lambda: texts(user, "fragment-count") == ["2 passages"] * 2, user)
         await user.open("/projects/demo/facts")
         await user.should_see("Relecture", marker="review-title")

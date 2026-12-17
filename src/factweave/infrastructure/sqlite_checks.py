@@ -41,10 +41,16 @@ class _Fact:
     document_id: int
     document_name: str
     pages: tuple[int, ...]
+    path: str | None = None
+    """File of a code archive holding the fragment; None for a docling fragment."""
+    lines: tuple[int, int] | None = None
 
     @property
     def source(self) -> str:
-        """Where it is written: `rc.pdf p. 3`, or `rc.docx #12` without pages."""
+        """Where it is written: `rc.pdf p. 3`, `app.zip app/api.py:12-30` in a code
+        archive, or `rc.docx #12` without pages."""
+        if self.path is not None and self.lines is not None:
+            return f"{self.document_name} {self.path}:{self.lines[0]}-{self.lines[1]}"
         if self.pages:
             return f"{self.document_name} p. {', '.join(str(p) for p in self.pages)}"
         return f"{self.document_name} #{self.fragment_id}"
@@ -115,11 +121,14 @@ def _load(path: Path, profile: Profile) -> _Data:
                 document_id=row[9],
                 document_name=row[10],
                 pages=tuple(json.loads(row[11])),
+                path=row[12],
+                lines=None if row[13] is None else (row[13], row[14]),
             )
             for row in connection.execute(
                 """
                 SELECT f.id, f.entity_id, e.type, e.label, f.attribute, f.value, f.unit,
-                       f.raw_text, f.fragment_id, d.id, d.file_name, g.pages
+                       f.raw_text, f.fragment_id, d.id, d.file_name, g.pages, g.path,
+                       g.line_start, g.line_end
                 FROM fact f JOIN entity e ON e.id = f.entity_id
                      JOIN fragment g ON g.id = f.fragment_id
                      JOIN document d ON d.id = g.document_id
@@ -616,9 +625,55 @@ def _reference_varies(data: _Data, check: CheckSpec) -> list[AlertFinding]:
     return [_finding(check, f"Consultation reference varies: {parts}", facts)]
 
 
+# endpoint_without_handler, duplicate_route (code_python)
+
+
+def _endpoint_name(data: _Data, endpoint: int) -> tuple[str, list[_Fact]]:
+    """`POST /users`, from the method and route facts of an endpoint."""
+    method = data.facts_of(endpoint, "method")
+    route = data.facts_of(endpoint, "route")
+    name = " ".join(str(facts[0].value) for facts in (method, route) if facts)
+    return name or data.label(endpoint), method + route
+
+
+def _endpoint_without_handler(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    handled = {r.source_id for r in data.related("HANDLED_BY")}
+    findings = []
+    for endpoint in data.entities("endpoint"):
+        if endpoint in handled:
+            continue
+        name, facts = _endpoint_name(data, endpoint)
+        facts = facts or data.facts_of(endpoint)
+        findings.append(
+            _finding(check, f"Endpoint {name} has no handler ({_sources(facts)})", facts)
+        )
+    return findings
+
+
+def _duplicate_route(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    routes: dict[tuple[str, str], list[int]] = {}
+    for endpoint in data.entities("endpoint"):
+        method_facts = data.facts_of(endpoint, "method")
+        route_facts = data.facts_of(endpoint, "route")
+        if method_facts and route_facts:
+            key = (str(method_facts[0].value), str(route_facts[0].value))
+            routes.setdefault(key, []).append(endpoint)
+    findings = []
+    for (method, route), endpoints in routes.items():
+        if len(endpoints) < 2:
+            continue
+        facts = [f for e in endpoints for f in _endpoint_name(data, e)[1]]
+        message = (
+            f"Route {method} {route} is declared by {len(endpoints)} endpoints: {_sources(facts)}"
+        )
+        findings.append(_finding(check, message, facts))
+    return findings
+
+
 type CheckFunction = Callable[[_Data, CheckSpec], list[AlertFinding]]
 
 TENDER: frozenset[str] = frozenset({"tender"})
+CODE_PYTHON: frozenset[str] = frozenset({"code_python"})
 
 
 @dataclass(frozen=True)
@@ -644,6 +699,8 @@ IMPLEMENTATIONS: tuple[CheckImplementation, ...] = (
     CheckImplementation("mission_scope_consistent", _mission_scope_consistent, TENDER),
     CheckImplementation("single_source", _single_source, TENDER),
     CheckImplementation("deadline_order", _deadline_order, TENDER),
+    CheckImplementation("endpoint_without_handler", _endpoint_without_handler, CODE_PYTHON),
+    CheckImplementation("duplicate_route", _duplicate_route, CODE_PYTHON),
 )
 
 

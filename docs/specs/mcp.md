@@ -67,12 +67,26 @@ The documents of the project, in import order (see documents.md):
 | `fragment_count` | Number of fragments                                  |
 | `page_count`     | Highest page number of its fragments; 0 without pages |
 | `error`          | Why the import failed; `null` otherwise              |
+| `importer`       | `docling` (documents) or `code` (code archives)      |
+| `file_count`     | Code archive: files cut; `null` otherwise            |
+| `error_count`    | Code archive: files with syntax errors; `null` otherwise |
+| `skipped_count`  | Code archive: entries not read; `null` otherwise     |
 
 `[]` when the project has no document. Listing never creates the project database.
 
-### `document_outline(project, document_id)`
+### `document_outline(project, document_id, offset?, limit?)`
 The headings of a document, one entry per distinct heading path, in order of first
-appearance:
+appearance, read in pages (a code archive has one heading path per function):
+
+| Argument | Default | Meaning                                    |
+|----------|---------|--------------------------------------------|
+| `offset` | `0`     | Skip that many entries                     |
+| `limit`  | `500`   | At most that many entries, from 1 to 500   |
+
+Response:
+- `entries`: each with the fields below;
+- `total`: number of entries in the whole outline;
+- `next_offset`: the `offset` of the next page; `null` after the last entry.
 
 | Field            | Content                                                  |
 |------------------|----------------------------------------------------------|
@@ -80,8 +94,8 @@ appearance:
 | `first_page`     | Smallest page of the first fragment under it; `null` without pages |
 | `fragment_count` | Fragments with exactly this heading path                 |
 
-Fragments without heading are left out. `[]` for a document without headings or not
-imported.
+Fragments without heading are left out. `entries` is `[]` and `total` 0 for a
+document without headings or not imported.
 
 ### `fragments_read(project, document_id, page?, section?, offset?, limit?)`
 The fragments of a document, in document order (see documents.md, Reading fragments).
@@ -94,8 +108,9 @@ The fragments of a document, in document order (see documents.md, Reading fragme
 | `limit`   | `20`    | At most that many fragments, from 1 to 50                  |
 
 Response:
-- `fragments`: each with `fragment_id`, `position`, `headings`, `pages`, `text`,
-  `truncated`;
+- `fragments`: each with `fragment_id`, `position`, `headings`, `pages`, `language`,
+  `path`, `line_start`, `line_end` (the code location; `null` for a fragment of a
+  docling document), `text`, `truncated`;
 - `total`: number of fragments matching the filters in the whole document;
 - `next_offset`: the `offset` of the next read; `null` when the last matching fragment
   was returned.
@@ -121,7 +136,7 @@ documents.md, Searching fragments, for the query syntax and the ranking).
 
 Response:
 - `hits`: each with `fragment_id`, `document_id`, `file_name`, `position`,
-  `headings`, `pages`, `snippet` (at most 300 characters, matches in `[` `]`, `…`
+  `headings`, `pages`, `language`, `path`, `line_start`, `line_end`, `snippet` (at most 300 characters, matches in `[` `]`, `…`
   where cut);
 - `total`: number of hits;
 - `next_offset`: the `offset` of the next page; `null` after the last hit.

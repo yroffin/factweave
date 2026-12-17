@@ -10,6 +10,7 @@ from factweave.application.reading import GetFragments
 from factweave.domain.documents import FragmentNotFoundError
 from factweave.domain.projects import ProjectName
 from factweave.infrastructure.web.i18n import error_text, t
+from factweave.infrastructure.web.names import lines_text
 from factweave.infrastructure.web.theme import card
 
 
@@ -79,6 +80,10 @@ async def show_source(
                     pages = ", ".join(str(page) for page in fragment.pages)
                     ui.label(t("common.pages", pages=pages)).classes("tabular-nums").mark(
                         "source-pages"
+                    )
+                if fragment.code is not None:
+                    ui.label(lines_text(fragment.code)).classes("font-mono tabular-nums").mark(
+                        "source-lines"
                     )
                 if fragment.headings:
                     ui.label(" > ".join(fragment.headings)).classes(

@@ -8,6 +8,8 @@ import pytest
 from fakes import sample_fragments
 
 from factweave.domain.documents import (
+    ArchiveCounts,
+    CodeLocation,
     DocumentFileName,
     DocumentImportingError,
     DocumentIsImportingError,
@@ -19,6 +21,7 @@ from factweave.domain.documents import (
     FragmentQuery,
     FragmentSource,
     ImportDurations,
+    Importer,
     NoSearchWordError,
 )
 from factweave.domain.projects import ProjectName
@@ -64,7 +67,7 @@ def test_first_write_creates_the_schema_at_the_current_version(
 ) -> None:
     store.add(DEMO, DocumentFileName("a.pdf"), NOW)
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 9
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 10
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"document", "fragment", "docling_document", "graph_source_version"} <= tables
 
@@ -497,7 +500,7 @@ def test_a_version_4_database_is_upgraded_and_its_fragments_are_searchable(
     assert (hit.position, hit.headings, hit.pages) == (0, ("Règlement",), (2,))
     assert hit.snippet == "Le [délai] de remise"
     with database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 9
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 10
 
 
 def test_searching_never_creates_the_database(store: SqliteDocumentStore, tmp_path: Path) -> None:
@@ -649,3 +652,92 @@ def test_fragment_sources_give_the_document_and_pages(store: SqliteDocumentStore
         FragmentSource(ids[3], document_id, "rc.pdf", ()),
     ]
     assert store.fragment_sources(DEMO, []) == []
+
+
+def test_a_version_9_database_gets_importers_and_code_locations(
+    store: SqliteDocumentStore, tmp_path: Path
+) -> None:
+    with database(tmp_path) as db:  # what a core knowing migrations 1 to 9 created
+        for migration in MIGRATIONS[:9]:
+            for statement in migration:
+                db.execute(statement)
+        db.execute(
+            "INSERT INTO document (id, file_name, status, imported_at)"
+            " VALUES (1, 'rc.pdf', 'imported', ?)",
+            (NOW.isoformat(),),
+        )
+        db.execute(
+            "INSERT INTO fragment (id, document_id, position, text, headings, pages, item_refs)"
+            " VALUES (7, 1, 0, 'Le délai', '[]', '[2]', '[]')"
+        )
+        db.execute("PRAGMA user_version = 9")
+
+    [document] = store.list(DEMO)
+    assert (document.importer, document.archive) == (Importer.DOCLING, None)
+    [fragment] = store.fragments_by_id(DEMO, [7])
+    assert fragment.fragment.code is None
+    [source] = store.fragment_sources(DEMO, [7])
+    assert source.code is None
+
+
+CODE = [
+    Fragment(
+        0,
+        "# file: app/a.py, lines 3-9\ndef create(): pass",
+        ("app/a.py", "create"),
+        (),
+        (),
+        CodeLocation("python", "app/a.py", 3, 9),
+    ),
+    Fragment(
+        1,
+        "# file: db/s.sql, lines 1-1\nCREATE TABLE users (id int);",
+        ("db/s.sql", "CREATE TABLE users"),
+        (),
+        (),
+        CodeLocation("sql", "db/s.sql", 1, 1),
+    ),
+]
+
+
+def test_a_code_archive_keeps_its_importer_counts_and_code_locations(
+    store: SqliteDocumentStore,
+) -> None:
+    document = store.add(DEMO, DocumentFileName("app.zip"), NOW, Importer.CODE)
+    assert document.importer is Importer.CODE
+    store.complete(DEMO, document.id, CODE, None, ImportDurations(0, 2), ArchiveCounts(2, 1, 5))
+
+    stored = store.get(DEMO, document.id)
+    assert stored is not None
+    assert (stored.importer, stored.archive, stored.page_count) == (
+        Importer.CODE,
+        ArchiveCounts(2, 1, 5),
+        0,
+    )
+    assert store.docling_json(DEMO, document.id) is None
+    fragments = store.fragments(DEMO, document.id, FragmentFilter(), 0, 10)
+    assert [s.fragment.code for s in fragments] == [f.code for f in CODE]
+    ids = [s.id for s in fragments]
+    assert {s.fragment_id: s.code for s in store.fragment_sources(DEMO, ids)} == {
+        ids[0]: CODE[0].code,
+        ids[1]: CODE[1].code,
+    }
+    [hit] = store.search(DEMO, FragmentQuery("def")).hits
+    assert hit.code == CODE[0].code
+    assert (
+        store.fragments(DEMO, document.id, FragmentFilter(section="create"), 0, 10)[0].id
+        == (ids[0])
+    )
+
+
+def test_reimporting_a_code_archive_clears_its_counts(store: SqliteDocumentStore) -> None:
+    document = store.add(DEMO, DocumentFileName("app.zip"), NOW, Importer.CODE)
+    store.complete(DEMO, document.id, CODE, None, None, ArchiveCounts(2, 0, 0))
+
+    restarted = store.restart(DEMO, document.id)
+
+    assert (restarted.importer, restarted.archive, restarted.fragment_count) == (
+        Importer.CODE,
+        None,
+        0,
+    )

@@ -12,7 +12,7 @@ docker compose up --build
 ```
 
 The UI answers on http://localhost:9000; projects are stored in `./projects`.
-`docker compose down` stops both services.
+`docker compose down` stops the three services.
 
 ### core on the host, for development
 
@@ -20,6 +20,7 @@ The UI answers on http://localhost:9000; projects are stored in `./projects`.
 uv sync                                  # creates .venv with every dependency
 cp .env.example .env                     # optional: defaults are fine
 docker compose up -d --build ingest      # docling-serve on http://localhost:5001
+docker compose up -d --build code-ingest # code archives on http://localhost:5002
 uv run uvicorn factweave.main:build_app --factory --reload --port 9000
 ```
 
@@ -93,10 +94,12 @@ CLAUDE.md              <- only imports AGENTS.md, for Claude Code
 pyproject.toml         <- dependencies and tool config (ruff, mypy, import-linter, pytest)
 uv.lock                <- locked versions
 requirements.txt       <- generated from uv.lock, used by the Dockerfile; never edit by hand
-docker-compose.yml     <- services `core` and `ingest`
+docker-compose.yml     <- services `core`, `ingest` and `code-ingest`
 ingest/Dockerfile      <- official docling-serve image plus the chunker's tokenizer
+code-ingest/           <- stateless service cutting code archives with tree-sitter
+                          (own pyproject, lock, tests and Dockerfile; ADR 0013)
 Dockerfile             <- image of `core` (pip install -r requirements.txt)
-profiles/              <- business profiles (tender.yaml, architecture.yaml), loaded at
+profiles/              <- business profiles (tender, architecture, code_python), loaded at
                           startup; mounted into `core` by compose (restart, no rebuild)
 src/factweave/         <- domain, application, infrastructure, main.py (ADR 0002)
 tests/                 <- one folder per layer, plus architecture/ and support/ (fakes)

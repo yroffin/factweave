@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
 
+from factweave.domain.documents import CodeSources
+
 
 class AttributeKind(StrEnum):
     """Type of an attribute value, as the validator understands it."""
@@ -84,6 +86,8 @@ class Profile:
     checks: tuple[CheckSpec, ...] = field(default=())
     method: tuple[str, ...] = field(default=())
     """Extraction rules the client follows, in file order."""
+    code_sources: CodeSources | None = None
+    """Which files of a code archive are read; None when the profile reads no code."""
 
     def vocabulary(self, name: str) -> Vocabulary | None:
         return next((vocab for vocab in self.vocabularies if vocab.name == name), None)
@@ -101,6 +105,22 @@ class ProfileNotFoundError(Exception):
     def __init__(self, name: str) -> None:
         super().__init__(f"Profile {name} not found")
         self.name = name
+
+
+class ProfileReadsNoCodeError(Exception):
+    """A code archive for a project whose profile has no `code_sources`."""
+
+    def __init__(self, profile: str) -> None:
+        super().__init__(f"Profile {profile} reads no code")
+        self.profile = profile
+
+
+class ProjectWithoutProfileError(Exception):
+    """A code archive for a project bound to no profile."""
+
+    def __init__(self, project: str) -> None:
+        super().__init__(f"Project {project} has no profile")
+        self.project = project
 
 
 class ProfileRepository(Protocol):

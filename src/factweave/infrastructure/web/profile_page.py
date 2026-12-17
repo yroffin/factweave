@@ -84,6 +84,29 @@ class ProfilePage:
                     with ui.element("li"):
                         ui.label(rule)
 
+        sources = profile.code_sources
+        if sources is not None:
+            with card("w-full p-5 gap-2").mark("profile-code-sources"):
+                _section_title(t("profile.code_sources"))
+                with ui.row().classes("w-full gap-8 items-start"):
+                    with ui.column().classes("gap-1"):
+                        ui.label(t("profile.code_include")).classes(
+                            "text-xs font-semibold uppercase tracking-wider text-slate-400"
+                        )
+                        for source_rule in sources.include:
+                            ui.label(f"{source_rule.pattern} → {source_rule.language}").classes(
+                                "font-mono text-xs text-slate-700"
+                            ).mark("code-include")
+                    if sources.exclude:
+                        with ui.column().classes("gap-1"):
+                            ui.label(t("profile.code_exclude")).classes(
+                                "text-xs font-semibold uppercase tracking-wider text-slate-400"
+                            )
+                            for pattern in sources.exclude:
+                                ui.label(pattern).classes("font-mono text-xs text-slate-700").mark(
+                                    "code-exclude"
+                                )
+
         with card("w-full p-5 gap-3").mark("profile-entity-types"):
             _section_title(tn("profile.entity_types", len(profile.entity_types)))
             for entity in profile.entity_types:

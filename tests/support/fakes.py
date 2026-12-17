@@ -16,6 +16,9 @@ from factweave.domain.checks import (
     SeverityCounts,
 )
 from factweave.domain.documents import (
+    ArchiveCounts,
+    ArchiveCut,
+    CodeSources,
     Conversion,
     ConversionFailedError,
     ConversionProgress,
@@ -34,6 +37,7 @@ from factweave.domain.documents import (
     FragmentQuery,
     FragmentSource,
     ImportDurations,
+    Importer,
     SearchHit,
     SearchPage,
     SearchTerm,
@@ -128,10 +132,21 @@ class InMemoryDocumentStore:
         self._next_fragment_id = 1
 
     def add(
-        self, project: ProjectName, file_name: DocumentFileName, imported_at: datetime
+        self,
+        project: ProjectName,
+        file_name: DocumentFileName,
+        imported_at: datetime,
+        importer: Importer = Importer.DOCLING,
     ) -> Document:
         document = Document(
-            self._next_id, file_name, DocumentStatus.IMPORTING, None, imported_at, 0, 0
+            self._next_id,
+            file_name,
+            DocumentStatus.IMPORTING,
+            None,
+            imported_at,
+            0,
+            0,
+            importer=importer,
         )
         self._next_id += 1
         self.documents.setdefault(project, []).append(document)
@@ -197,6 +212,7 @@ class InMemoryDocumentStore:
                 stored.fragment.headings,
                 stored.fragment.pages,
                 stored.fragment.text[:300],
+                stored.fragment.code,
             )
             for document in self.documents.get(project, [])
             if query.document_id in (None, document.id)
@@ -225,7 +241,13 @@ class InMemoryDocumentStore:
     ) -> list[FragmentSource]:
         names = {d.id: str(d.file_name) for d in self.documents.get(project, [])}
         return [
-            FragmentSource(stored.id, document_id, names[document_id], stored.fragment.pages)
+            FragmentSource(
+                stored.id,
+                document_id,
+                names[document_id],
+                stored.fragment.pages,
+                stored.fragment.code,
+            )
             for (owner, document_id), fragments in self.stored_fragments.items()
             if owner == project
             for stored in fragments
@@ -242,10 +264,12 @@ class InMemoryDocumentStore:
         project: ProjectName,
         document_id: int,
         fragments: Sequence[Fragment],
-        docling_json: str,
+        docling_json: str | None,
         durations: ImportDurations | None = None,
+        archive: ArchiveCounts | None = None,
     ) -> None:
-        self.stored_json[(project, document_id)] = docling_json
+        if docling_json is not None:
+            self.stored_json[(project, document_id)] = docling_json
         stored = []
         for fragment in fragments:
             stored.append(StoredFragment(self._next_fragment_id, fragment))
@@ -259,6 +283,7 @@ class InMemoryDocumentStore:
             fragment_count=len(fragments),
             page_count=max((page for f in fragments for page in f.pages), default=0),
             durations=durations,
+            archive=archive,
         )
 
     def docling_json(self, project: ProjectName, document_id: int) -> str | None:
@@ -284,6 +309,7 @@ class InMemoryDocumentStore:
             fragment_count=0,
             page_count=0,
             durations=None,
+            archive=None,
         )
         document = self.get(project, document_id)
         assert document is not None
@@ -393,10 +419,40 @@ class FakeConverter:
         return Conversion(self.fragments, self.docling_json)
 
 
+class FakeCodeCutter:
+    """Returns the fragments of an archive, or raises; records the sources it got."""
+
+    def __init__(
+        self,
+        fragments: list[Fragment] | None = None,
+        counts: ArchiveCounts | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.fragments = fragments or []
+        self.counts = counts or ArchiveCounts(len(self.fragments), 0, 0)
+        self.error = error
+        self.calls: list[tuple[DocumentFileName, CodeSources]] = []
+
+    def cut(
+        self,
+        file_name: DocumentFileName,
+        content: bytes,
+        sources: CodeSources,
+        progress: ConversionProgress | None = None,
+    ) -> ArchiveCut:
+        self.calls.append((file_name, sources))
+        if progress is not None:
+            progress.converting()
+        if self.error is not None:
+            raise self.error
+        return ArchiveCut(self.fragments, self.counts)
+
+
 __all__ = [
     "SAMPLE_DOCLING_JSON",
     "ConversionFailedError",
     "ConverterUnavailableError",
+    "FakeCodeCutter",
     "FakeConverter",
     "FixedClock",
     "InMemoryDocumentFiles",

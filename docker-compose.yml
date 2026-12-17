@@ -11,8 +11,10 @@ services:
     environment:
       PROJECTS_DIR: /data/projects
       INGEST_URL: http://ingest:5001
+      CODE_INGEST_URL: http://code-ingest:5002
     depends_on:
       - ingest
+      - code-ingest
     restart: unless-stopped
 
   ingest:
@@ -25,4 +27,12 @@ services:
     # DOCLING_SERVE_ARTIFACTS_PATH and the tokenizer in its Hugging Face cache:
     # no download at runtime (HF_HUB_OFFLINE=1) and no volume needed.
     # Never bind-mount over that path, it would hide the models.
+    restart: unless-stopped
+
+  code-ingest:
+    # Cuts code archives into fragments with tree-sitter (code-ingest/Dockerfile,
+    # ADR 0013). Stateless: no volume, nothing kept between requests.
+    build: ./code-ingest
+    ports:
+      - "127.0.0.1:5002:5002"   # localhost only: lets core run outside Docker
     restart: unless-stopped

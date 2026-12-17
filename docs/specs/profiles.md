@@ -2,14 +2,16 @@
 
 A profile says what an MCP client may write for one kind of document file: the
 vocabularies, the entity types with their attributes, the relation types and the
-checks. `profiles/tender.yaml` (French public tenders, version 4: 17 entity types, 19
+checks, and for code which files of an archive are read. `profiles/tender.yaml` (French public tenders, version 4: 17 entity types, 19
 relation types, 11 checks, 13 method rules) and `profiles/architecture.yaml` (IT
 architecture files, version 2: 11 entity types, 30 relation types, 11 checks, 14
 method rules) are loaded. Version 2 of `architecture` adds the links between
 entities: issues and decisions to what they concern (`CONCERNS_*`), people to
 decisions and documents (`CARRIED_BY`, `AUTHORED_BY`, `APPROVED_BY`, `ATTENDED`), and
 `SAME_*_AS` between the entities of two documents describing the same server,
-component, environment, flow or service level. Keys are English; French domain terms appear only as
+component, environment, flow or service level. `profiles/code_python.yaml` (Python
+code bases uploaded as `.zip` archives, version 1: 10 entity types, 25 relation types,
+2 checks, 12 method rules) is loaded too; see Profile code_python. Keys are English; French domain terms appear only as
 vocabulary values (ADR 0001).
 
 Each project uses one profile, chosen when it is created (projects.md, Profile of a
@@ -52,6 +54,7 @@ only adds to it.
 | `entity_types`   | Name -> `description` (optional) and `attributes` (required)     |
 | `relation_types` | Name -> `source` (one entity type or a list) and `target` (one)  |
 | `checks`         | List of `id`, `severity` (`info`, `warning`, `error`), `description` |
+| `code_sources`   | Which files of a code archive are read, in which language (optional, see Code sources) |
 
 An attribute is `{type, required (default false), vocab, many (default false)}`.
 `many: true` means an entity may have several values for the attribute, one fact
@@ -78,6 +81,57 @@ Rules checked at load:
   defines `duration_unit`;
 - a relation's sources and target are declared entity types;
 - check ids are unique.
+
+## Code sources
+`code_sources` says which files of a code archive (documents.md, Code archives) are
+read, and in which language. A project whose profile has none takes no code upload.
+
+```yaml
+code_sources:
+  include:
+    - {pattern: "**/*.py", language: python}
+    - {pattern: "**/pyproject.toml", language: toml}
+  exclude:
+    - "**/__pycache__/**"
+```
+
+- `include`: a non-empty list of `pattern` and `language`; `exclude`: a list of
+  patterns (optional, default empty).
+- Patterns match a path inside the archive, after its common top folder is dropped,
+  `/` separated and case-sensitive:
+  - `*` matches any characters inside one path segment, `?` one character other than
+    `/`;
+  - `**/` matches any number of whole segments, none included (`**/*.py` selects
+    `a.py` and `x/y/a.py`);
+  - a trailing `/**` matches everything under that folder, never the folder name
+    alone (`**/build/**` selects `build/a.py` and `x/build/y/a.py`);
+  - any other `**` matches any characters, `/` included.
+- A file is read when it matches no `exclude` pattern and at least one `include`
+  pattern; the first matching `include` gives its language.
+- Checked at load: every pattern and language is a non-empty, non-blank string, and
+  there are at most 100 patterns in all (`include` and `exclude`). Languages are
+  checked by `code-ingest` when an archive is imported (`python`, `sql`, `toml`,
+  `text` today), so `core` starts while `code-ingest` is down.
+
+## Profile code_python
+Maps a Python code base: its processing (functions, HTTP endpoints), the data each
+one reads or writes (models, SQL tables), the services and packages it uses.
+- `code_sources`: reads `**/*.py` (python), `**/*.sql` (sql), `**/pyproject.toml`
+  (toml) and `**/requirements*.txt` (text); excludes hidden folders, `__pycache__`,
+  `venv`, `env`, `node_modules`, `site-packages`, `build` and `dist`.
+- Entity types: `codebase`, `dependency`, `module`, `class`, `function`, `endpoint`,
+  `data_entity`, `table`, `external_service`, `issue`.
+- Relation types: `DEPENDS_ON`, `IMPORTS_DEPENDENCY`, `IMPORTS`, `DEFINED_IN`,
+  `METHOD_OF`, `INHERITS`, `HANDLED_BY` (endpoint to function), `CALLS`, `READS`,
+  `CREATES`, `UPDATES`, `DELETES`, `ACCEPTS`, `RETURNS`, `MAPS_TO` (data entity to
+  table), `READS_TABLE`, `WRITES_TABLE`, `REFERENCES`, `SELECTS_FROM`,
+  `USES_SERVICE`, and `CONCERNS_FUNCTION`, `CONCERNS_ENDPOINT`,
+  `CONCERNS_DATA_ENTITY`, `CONCERNS_TABLE`, `CONCERNS_MODULE` from an issue.
+- Checks: `endpoint_without_handler` and `duplicate_route` (checks.md).
+- Its method rules tell the client to map first and detail later, to use the outline
+  and search to find routes, models, SQL and clients, to treat the `calls` header line
+  of a fragment as a hint only, never to guess and never to copy a secret into a
+  fact.
 
 ## Attribute types
 | Type              | A valid value                                                  |
@@ -117,5 +171,6 @@ target.
 
 ## Profile view
 The UI shows each loaded profile, read only (ui.md, Profile page): its method, entity
-types with their attributes, relation types and checks, each check marked
-`implemented` or `not implemented` for that profile.
+types with their attributes, relation types, checks, each check marked
+`implemented` or `not implemented` for that profile, and its code sources when it has
+some.

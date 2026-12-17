@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from fakes import FakeConverter, FixedClock, ManualClock
+from fakes import FakeCodeCutter, FakeConverter, FixedClock, ManualClock
 
 from factweave.application.checks import DismissAlert, ListAlerts, RunChecks
 from factweave.application.docling import ReadDoclingItems, ReadDoclingJson
@@ -15,6 +15,7 @@ from factweave.application.documents import (
     ImportDocument,
     ListDocuments,
     OpenProject,
+    ReadProjectCodeSources,
     ReimportDocument,
     UploadDocument,
 )
@@ -94,6 +95,7 @@ class UiWorld:
     graphs: GrafeoGraphStore
     review: ReviewFact
     """Reviews a fact like the Facts page."""
+    code_cutter: FakeCodeCutter
 
 
 @pytest.fixture
@@ -107,8 +109,10 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
         converter: FakeConverter | None = None,
         max_upload_mb: int = 100,
         profiles_dir: Path = PROFILES,
+        code_cutter: FakeCodeCutter | None = None,
     ) -> UiWorld:
         converter = converter or FakeConverter()
+        code_cutter = code_cutter or FakeCodeCutter()
         clock = ManualClock()
         projects = FileSystemProjectRepository(tmp_path)
         store = SqliteDocumentStore(tmp_path)
@@ -117,6 +121,7 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
         profiles = YamlProfileRepository(profiles_dir)
         facts = SqliteFactStore(tmp_path)
         read_project_profile = ReadProjectProfile(facts)
+        code_sources = ReadProjectCodeSources(facts, profiles)
         alerts = SqliteAlertStore(tmp_path)
         checks = SqliteCheckRunner(tmp_path)
         run_checks = RunChecks(profiles, facts, checks, alerts, clock, locks)
@@ -153,12 +158,15 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
                 open_project=OpenProject(projects),
                 list_documents=ListDocuments(store),
                 upload_document=UploadDocument(
-                    projects, store, files, FixedClock(), max_upload_mb, locks
+                    projects, store, files, FixedClock(), max_upload_mb, locks, code_sources
                 ),
-                import_document=ImportDocument(store, files, converter, board),
+                import_document=ImportDocument(
+                    store, files, converter, board, code_cutter, code_sources
+                ),
                 reimport_document=ReimportDocument(store, locks),
                 delete_document=DeleteDocument(store, files, locks),
                 import_progress=board,
+                read_code_sources=code_sources,
             ),
             header,
             max_upload_mb,
@@ -256,6 +264,7 @@ def make_ui(tmp_path: Path) -> Callable[..., UiWorld]:
             alerts,
             graphs,
             ReviewFact(facts, clock, locks),
+            code_cutter,
         )
 
     return make

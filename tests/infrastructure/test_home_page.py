@@ -49,7 +49,7 @@ async def test_profile_select_offers_every_loaded_profile(make_ui: MakeUi) -> No
         await user.open("/")
         options = profile_select(user).options
         assert isinstance(options, dict)
-        assert list(options) == ["architecture", "tender"]
+        assert list(options) == ["architecture", "code_python", "tender"]
         assert str(options["tender"]).startswith("tender — French public procurement files")
         assert profile_select(user).value is None
 

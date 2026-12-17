@@ -26,10 +26,12 @@ from factweave.domain.documents import (
     DocumentNotFoundError,
     DocumentStatus,
     FragmentFilter,
+    Importer,
 )
 from factweave.domain.projects import ProjectName, ProjectNotFoundError
 from factweave.infrastructure.web.durations import format_duration
 from factweave.infrastructure.web.i18n import error_text, t, tn
+from factweave.infrastructure.web.names import lines_text
 from factweave.infrastructure.web.project_header import ProjectHeader, Tab, breadcrumb
 from factweave.infrastructure.web.theme import card, page_column, status_pill
 
@@ -147,6 +149,8 @@ class DocumentPage:
                     "text-2xl font-semibold tracking-tight text-slate-900"
                 ).mark("file-name")
                 facts = tn("counts.fragments", document.fragment_count)
+                if document.archive is not None:
+                    facts = tn("counts.files", document.archive.file_count) + " · " + facts
                 if document.page_count:
                     facts += " · " + tn("counts.pages", document.page_count)
                 if document.durations is not None:
@@ -158,7 +162,7 @@ class DocumentPage:
                 ui.label(facts).classes("text-sm text-slate-500 tabular-nums").mark(
                     "document-facts"
                 )
-            if document.status is DocumentStatus.IMPORTED:
+            if document.status is DocumentStatus.IMPORTED and document.importer is Importer.DOCLING:
                 with ui.row().classes("items-center gap-2"):
                     ui.button(
                         t("document.view_json"),
@@ -204,7 +208,7 @@ class DocumentPage:
             _json_viewer(text).classes("w-full h-full").mark("document-json")
 
     def _body(self, project: ProjectName, document: Document, target: int | None) -> None:
-        view = _View()
+        view = _View(rendered=document.importer is Importer.DOCLING)
         start = (
             None
             if target is None
@@ -231,6 +235,7 @@ class DocumentPage:
                             .mark("page-filter")
                         )
                         page_input.set_visibility(document.page_count > 0)
+                        code = document.importer is Importer.CODE
                         text_mode = (
                             ui.toggle(
                                 {
@@ -242,6 +247,7 @@ class DocumentPage:
                             .props("dense unelevated no-caps")
                             .mark("text-mode")
                         )
+                        text_mode.set_visibility(not code)  # code reads as written
                     with ui.row().classes("items-center gap-1"):
                         previous_button = (
                             ui.button(t("common.previous"), icon="chevron_left")
@@ -379,6 +385,10 @@ class DocumentPage:
                     ui.label(t("common.pages", pages=pages)).classes("tabular-nums").mark(
                         "fragment-pages"
                     )
+                if fragment.code is not None:
+                    ui.label(lines_text(fragment.code)).classes("font-mono tabular-nums").mark(
+                        "fragment-lines"
+                    )
                 if fragment.truncated:
                     ui.badge("truncated", color="warning").mark("truncated")
             if rendered:
@@ -391,6 +401,8 @@ class DocumentPage:
                     "whitespace-pre-wrap font-mono text-sm text-slate-800 bg-slate-50 p-3 "
                     "rounded-lg border border-slate-200"
                 ).mark("fragment-text")
+            if fragment.code is not None:
+                return  # no docling items in a code archive
             panel = (
                 ui.expansion(t("document.docling_items"))
                 .props("dense")

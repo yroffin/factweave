@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from factweave.domain.documents import (
+    CodeLocation,
     DocumentNotFoundError,
     DocumentStore,
     FragmentFilter,
@@ -24,6 +25,8 @@ MAX_TEXT_PER_READ = 100_000
 DEFAULT_HITS_PER_SEARCH = 20
 MAX_HITS_PER_SEARCH = 50
 MAX_FRAGMENTS_PER_GET = 20
+MAX_OUTLINE_ENTRIES = 500
+"""Entries in one outline read: a code base has one heading path per function."""
 
 
 class ArgumentProblem(StrEnum):
@@ -81,6 +84,7 @@ class FragmentView:
     text: str
     truncated: bool
     item_refs: tuple[str, ...]
+    code: CodeLocation | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,15 @@ class OutlineEntry:
     headings: tuple[str, ...]
     first_page: int | None
     fragment_count: int
+
+
+@dataclass(frozen=True)
+class OutlinePage:
+    entries: list[OutlineEntry]
+    total: int
+    """Entries of the whole outline."""
+    next_offset: int | None
+    """Offset of the next read; None when the last entry was returned."""
 
 
 def check_page(offset: int, limit: int, max_limit: int) -> None:
@@ -127,6 +140,7 @@ def _capped_views(candidates: list[StoredFragment]) -> list[FragmentView]:
                 text=text,
                 truncated=truncated,
                 item_refs=stored.fragment.item_refs,
+                code=stored.fragment.code,
             )
         )
     return views
@@ -184,6 +198,25 @@ class OutlineDocument:
                 counts[location.headings] = 0
             counts[location.headings] += 1
         return [OutlineEntry(path, first_pages[path], count) for path, count in counts.items()]
+
+    def page(
+        self,
+        project: ProjectName,
+        document_id: int,
+        offset: int = 0,
+        limit: int = MAX_OUTLINE_ENTRIES,
+    ) -> OutlinePage:
+        """The outline from `offset`, at most `limit` entries.
+
+        Raises DocumentNotFoundError or InvalidArgumentError.
+        """
+        check_page(offset, limit, MAX_OUTLINE_ENTRIES)
+        entries = self.execute(project, document_id)
+        chosen = entries[offset : offset + limit]
+        next_offset = offset + len(chosen)
+        return OutlinePage(
+            chosen, len(entries), next_offset if chosen and next_offset < len(entries) else None
+        )
 
 
 class SearchFragments:

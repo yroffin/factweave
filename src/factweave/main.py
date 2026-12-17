@@ -14,6 +14,7 @@ from factweave.application.documents import (
     ListDocuments,
     MarkInterruptedImports,
     OpenProject,
+    ReadProjectCodeSources,
     ReimportDocument,
     UploadDocument,
 )
@@ -46,6 +47,7 @@ from factweave.application.review import (
     ReviewFact,
     ReviewRelation,
 )
+from factweave.infrastructure.code_ingest_client import CodeIngestCutter
 from factweave.infrastructure.docling_serve import DoclingServeConverter
 from factweave.infrastructure.filesystem_documents import FileSystemDocumentFiles, SystemClock
 from factweave.infrastructure.filesystem_projects import FileSystemProjectRepository
@@ -81,6 +83,13 @@ def build_app() -> FastAPI:
     converter = WordNormalizingConverter(
         DoclingServeConverter(settings.ingest_url, timeout_minutes=settings.import_timeout_min)
     )
+    code_cutter = CodeIngestCutter(  # code archives (ADR 0013)
+        settings.code_ingest_url,
+        max_files=settings.max_archive_files,
+        max_mb=settings.max_archive_mb,
+        timeout_minutes=settings.import_timeout_min,
+    )
+    code_sources = ReadProjectCodeSources(facts, profiles)
     board = ImportProgressBoard(SystemClock())  # where running imports stand
 
     locks = ProjectLocks()  # one per core: uploads, re-imports and deletions take it
@@ -120,12 +129,15 @@ def build_app() -> FastAPI:
             open_project=OpenProject(projects),
             list_documents=ListDocuments(store),
             upload_document=UploadDocument(
-                projects, store, files, SystemClock(), settings.max_upload_mb, locks
+                projects, store, files, SystemClock(), settings.max_upload_mb, locks, code_sources
             ),
-            import_document=ImportDocument(store, files, converter, board),
+            import_document=ImportDocument(
+                store, files, converter, board, code_cutter, code_sources
+            ),
             reimport_document=ReimportDocument(store, locks),
             delete_document=DeleteDocument(store, files, locks),
             import_progress=board,
+            read_code_sources=code_sources,
         ),
         header,
         settings.max_upload_mb,

@@ -166,13 +166,16 @@ The upload first, then the document list.
 ### Document list
 - Under the title `Documents`, one row per document, in import order: file name,
   status (`importing`, `imported`, `failed`), `<n> passage(s)` (its fragments) when
-  imported, the error message when failed. When the document has durations (see
+  imported, the error message when failed. A document shows a document icon; a code
+  archive a zip icon, and `<n> file(s) · <m> passage(s)` when imported, with the
+  tooltip `Files with syntax errors: <n> · entries skipped: <n>`. When the document has durations (see
   documents.md, Durations), the tooltip of its status reads
   `converted in <duration>`. The file name of an `imported` document
   links to its document page.
 - After `importing`, the stage of the import when `core` knows it (see documents.md,
   Progress): `sending`, `waiting (position <n>) · <elapsed>` (`waiting · <elapsed>`
-  without position), `converting · <elapsed>`, `storing`.
+  without position), `converting · <elapsed>`, `cutting · <elapsed>` (a code
+  archive), `storing`.
 - Durations are written `<s> s` under a minute, `<m> min <s> s` under an hour,
   `<h> h <m> min` beyond.
 - A `⋯` menu on each document that is not `importing`, holding `Re-import` and
@@ -195,20 +198,32 @@ The upload first, then the document list.
   then.
 
 ### Upload
-- A drop zone: a dashed box with an icon,
-  `Drop your files here or click to choose them` and `Up to <n> MB per file`
-  (`MAX_UPLOAD_MB`). It takes several files at once, dropped on it or chosen in the
-  file picker (multi-selection) a click on it opens. The upload starts as soon as
-  files are chosen. The file count and `0.0B / 0.00%` header of the raw control are
-  not shown; the files being sent are listed under the text.
+- One drop zone per importer (documents.md), each a dashed box with an icon:
+  - `Documents`: `Drop your documents here (PDF, Word, HTML...) or click to choose
+    them` and `Up to <n> MB per file` (`MAX_UPLOAD_MB`); importer `docling`. Always
+    shown.
+  - `Code`: `Drop your code archive (.zip) here or click to choose it`,
+    `Up to <n> MB per file` and `Reads <languages>` (`Python, SQL, TOML, text`, from
+    the profile's `code_sources`, each language once, in order); importer `code`. The
+    file picker offers `.zip` files only. Shown only when the project's profile has
+    `code_sources`.
+- With both zones, they sit side by side on a wide screen and stacked on a narrow
+  one, each under its title.
+- A zone takes several files at once, dropped on it or chosen in the file picker
+  (multi-selection) a click on it opens. The upload starts as soon as files are
+  chosen. The file count and `0.0B / 0.00%` header of the raw control are not shown;
+  the files being sent are listed under the text.
+- Everything below applies to each zone on its own.
 - The browser sends each file on its own request; `core` uploads them one by one, in
   the order they reach it (see documents.md, Upload), so a batch adds its rows in that
   order. Files are independent: a refused file does not stop the others.
 - Each refused file shows one line under the drop zone, naming the file:
   `Document <file name> already exists` (also for the second of two files with the
   same name, or a file picked twice), `Invalid file name: <file name>`,
-  `<file name>: File larger than <n> MB`. The browser refuses a file larger than
-  `MAX_UPLOAD_MB` before sending it, with the same line; the other files are sent.
+  `<file name>: File larger than <n> MB`, and for the Code zone
+  `<file name>: a code import takes a .zip file`, `Profile <profile> reads no code`.
+  The browser refuses a file larger than `MAX_UPLOAD_MB`, or a non-zip file on the
+  Code zone, before sending it, with the same line; the other files are sent.
 - A new pick clears the lines of the previous one.
 - The control is cleared once every file of the batch has been sent.
 - An accepted file appears at once as `importing`; its import runs in the background
@@ -226,7 +241,11 @@ The upload first, then the document list.
 - Header: the file name as title, then `<n> fragment(s)`, followed by `· <n> page(s)`
   when the document has pages, then `· converted in <duration>` when it has durations,
   with `, waited <duration>` when the wait is 1 s or more.
+  A code archive shows `<n> file(s) · ` before its fragments.
 - A document not `imported` shows its status and its error message, and nothing else.
+- A code archive shows no `Docling JSON` buttons, no `Rendered` / `Source` switch (its
+  fragments are shown as plain monospace text, as stored), and no `Docling items`
+  panel; each fragment shows its lines `<path>:<start>-<end>`.
 
 ### Docling JSON
 - `View docling JSON` opens a full-screen dialog with a read-only JSON editor (tree
@@ -234,7 +253,8 @@ The upload first, then the document list.
   only when the button is pressed. Above 10 MB (UTF-8), the dialog shows
   `Docling JSON too large to view (<n> MB): download it` instead.
 - `Download docling JSON` downloads it as `<file name>.docling.json`.
-- For a document without converted document (imported before it was kept), both show
+- Shown for a `docling` document only. For one without converted document (imported
+  before it was kept), both show
   `No docling JSON: re-import the document`.
 
 ### Outline
@@ -351,9 +371,10 @@ Human validation of the facts proposed over MCP (ADR 0001); the `To review` tab.
 
 ### Sources
 - A source reads `<file name>, p. <pages>` (the file name alone when the fragment has
-  no page); its tooltip holds `run <id> · #<fragment_id>` and the raw text.
+  no page), or `<file name> · <path>:<start>-<end>` for a fragment of a code archive;
+  its tooltip holds `run <id> · #<fragment_id>` and the raw text.
 - Clicking it opens the source panel: the document name, `Close`, `#<fragment_id>`,
-  `p. <pages>`, headings, the fragment text with the raw text highlighted (exact match
+  `p. <pages>` or the code lines `<path>:<start>-<end>`, headings, the fragment text with the raw text highlighted (exact match
   first, else ignoring case and runs of whitespace; `Raw text not found in the
   fragment` when missing), and `Open in the document` linking to
   `/projects/<name>/documents/<id>?fragment=<fragment_id>`. The panel is shared with
@@ -388,7 +409,7 @@ MCP).
 - Each alert shows its severity badge, its check id, a `dismissed` badge when
   dismissed, its message, `<n> of <m> facts still proposed` when some are, the
   dismissal note (`Note: <note>`) if any, one source button `<file_name> #<fragment_id>`
-  per fact opening the source panel of the Review page (raw text highlighted), and a
+  (`<file_name> · <path>:<start>-<end>` for a code fragment) per fact opening the source panel of the Review page (raw text highlighted), and a
   link `Facts involved` to `/projects/<name>/facts?entities=<entity ids>`.
 - `Dismiss` (open alert) opens a dialog `Dismiss alert <id>?` with `Note (optional)`,
   `Cancel` and `Dismiss`; `Cancel` or closing changes nothing. `Undo` (dismissed alert)
@@ -475,7 +496,9 @@ its caption, kind and `Close`;
   - `<n> relation types`: `<sources> —<RELATION>→ <target>`, several sources joined by
     ` | `;
   - `<n> checks`: id, severity, description, and `implemented` or `not implemented`
-    (checks.md, Checks of a profile).
+    (checks.md, Checks of a profile);
+  - `Code sources`, when the profile has some: under `Read`, each include as
+    `<pattern> → <language>`; under `Ignored`, each exclude pattern.
 - An unknown profile shows `Profile <name> not found`.
 
 ## Tools page (`/tools`)

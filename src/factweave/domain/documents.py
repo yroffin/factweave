@@ -19,6 +19,18 @@ class DocumentStatus(StrEnum):
     FAILED = "failed"
 
 
+class Importer(StrEnum):
+    """What imports a document, chosen by the person when uploading it."""
+
+    DOCLING = "docling"
+    """Documents (PDF, Word, HTML...), converted by docling in `ingest`."""
+    CODE = "code"
+    """Code archives (.zip), cut by `code-ingest` (ADR 0013)."""
+
+
+CODE_ARCHIVE_SUFFIX = ".zip"
+
+
 class InvalidDocumentNameError(ValueError):
     """The file name is empty, '.', '..', too long or contains control characters."""
 
@@ -64,6 +76,18 @@ class ImportDurations:
 
 
 @dataclass(frozen=True)
+class ArchiveCounts:
+    """What a code archive held."""
+
+    file_count: int
+    """Files cut into fragments."""
+    error_count: int
+    """Files with a syntax error or bytes that could not be decoded."""
+    skipped_count: int
+    """Entries not read: folders, symbolic links, files the profile does not select."""
+
+
+@dataclass(frozen=True)
 class Document:
     id: int
     file_name: DocumentFileName
@@ -75,6 +99,22 @@ class Document:
     """Highest page number of its fragments; 0 for formats without pages."""
     durations: ImportDurations | None = None
     """Set when imported; None before, and for documents imported before they were kept."""
+    importer: Importer = Importer.DOCLING
+    archive: ArchiveCounts | None = None
+    """For an imported code archive; None otherwise."""
+
+
+@dataclass(frozen=True)
+class CodeLocation:
+    """Where a fragment of a code archive sits: its file and lines."""
+
+    language: str
+    path: str
+    """Path inside the archive."""
+    line_start: int
+    """From 1."""
+    line_end: int
+    """Inclusive."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +126,8 @@ class Fragment:
     headings: tuple[str, ...]
     pages: tuple[int, ...]
     item_refs: tuple[str, ...]
+    code: CodeLocation | None = None
+    """For a fragment of a code archive; None for a docling fragment."""
 
 
 @dataclass(frozen=True)
@@ -114,6 +156,7 @@ class FragmentSource:
     document_id: int
     document_name: str
     pages: tuple[int, ...]
+    code: CodeLocation | None = None
 
 
 @dataclass(frozen=True)
@@ -236,6 +279,7 @@ class SearchHit:
     pages: tuple[int, ...]
     snippet: str
     """At most 300 characters of the text around the matches, matches in `[` `]`."""
+    code: CodeLocation | None = None
 
 
 @dataclass(frozen=True)
@@ -305,6 +349,14 @@ class DocumentFileNotRemovedError(Exception):
         self.file_name = file_name
 
 
+class NotACodeArchiveError(Exception):
+    """A code import of a file that is not a .zip archive."""
+
+    def __init__(self, file_name: DocumentFileName) -> None:
+        super().__init__(f"{file_name}: a code import takes a .zip file")
+        self.file_name = file_name
+
+
 class ConversionFailedError(Exception):
     """The converter could not convert the document; the message comes from it."""
 
@@ -321,7 +373,11 @@ class DocumentStore(Protocol):
     """Documents and fragments of each project."""
 
     def add(
-        self, project: ProjectName, file_name: DocumentFileName, imported_at: datetime
+        self,
+        project: ProjectName,
+        file_name: DocumentFileName,
+        imported_at: datetime,
+        importer: Importer = Importer.DOCLING,
     ) -> Document:
         """Record a new document with status `importing`."""
         ...
@@ -386,11 +442,12 @@ class DocumentStore(Protocol):
         project: ProjectName,
         document_id: int,
         fragments: Sequence[Fragment],
-        docling_json: str,
+        docling_json: str | None,
         durations: ImportDurations | None = None,
+        archive: ArchiveCounts | None = None,
     ) -> None:
-        """Store the fragments, the JSON and the durations and set the status to `imported`,
-        atomically."""
+        """Store the fragments, the JSON (none for a code archive), the durations and the
+        archive counts and set the status to `imported`, atomically."""
         ...
 
     def docling_json(self, project: ProjectName, document_id: int) -> str | None:
@@ -463,6 +520,46 @@ class DocumentConverter(Protocol):
         progress: ConversionProgress | None = None,
     ) -> Conversion:
         """Raise ConversionFailedError or ConverterUnavailableError on failure."""
+        ...
+
+
+@dataclass(frozen=True)
+class SourceRule:
+    """Files of an archive matching `pattern` are read as `language`."""
+
+    pattern: str
+    language: str
+
+
+@dataclass(frozen=True)
+class CodeSources:
+    """Which files of a code archive are read, and in which language (a profile's
+    `code_sources`)."""
+
+    include: tuple[SourceRule, ...]
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ArchiveCut:
+    """What the code cutter returns."""
+
+    fragments: list[Fragment]
+    counts: ArchiveCounts
+
+
+class CodeCutter(Protocol):
+    """Cuts a code archive into fragments."""
+
+    def cut(
+        self,
+        file_name: DocumentFileName,
+        content: bytes,
+        sources: CodeSources,
+        progress: ConversionProgress | None = None,
+    ) -> ArchiveCut:
+        """Raise ConversionFailedError (the archive is refused: its message) or
+        ConverterUnavailableError on failure."""
         ...
 
 

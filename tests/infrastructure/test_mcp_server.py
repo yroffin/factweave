@@ -18,7 +18,14 @@ from nicegui.testing.general import nicegui_reset_globals
 from factweave.application.locks import ProjectLocks
 from factweave.application.reading import MAX_TEXT_PER_READ
 from factweave.application.review import ReviewFact
-from factweave.domain.documents import DocumentFileName, Fragment
+from factweave.domain.documents import (
+    ArchiveCounts,
+    CodeLocation,
+    DocumentFileName,
+    Fragment,
+    FragmentFilter,
+    Importer,
+)
 from factweave.domain.facts import ProfileBinding
 from factweave.domain.projects import ProjectName
 from factweave.domain.review import ReviewDecision
@@ -185,24 +192,36 @@ async def test_documents_list(world: McpWorld) -> None:
             "id": first,
             "file_name": "rc.pdf",
             "status": "imported",
+            "importer": "docling",
             "fragment_count": 12,
             "page_count": 2,
+            "file_count": None,
+            "error_count": None,
+            "skipped_count": None,
             "error": None,
         },
         {
             "id": failed,
             "file_name": "broken.pdf",
             "status": "failed",
+            "importer": "docling",
             "fragment_count": 0,
             "page_count": 0,
+            "file_count": None,
+            "error_count": None,
+            "skipped_count": None,
             "error": "Bad PDF",
         },
         {
             "id": failed + 1,
             "file_name": "cctp.docx",
             "status": "importing",
+            "importer": "docling",
             "fragment_count": 0,
             "page_count": 0,
+            "file_count": None,
+            "error_count": None,
+            "skipped_count": None,
             "error": None,
         },
     ]
@@ -220,13 +239,33 @@ async def test_document_outline(world: McpWorld) -> None:
             Fragment(4, "d", ("Annexe",), (), ()),
         ],
     )
-    assert await world.call("document_outline", project="demo", document_id=document_id) == [
+    entries = [
         {"headings": ["Règlement"], "first_page": 1, "fragment_count": 1},
         {"headings": ["Règlement", "Article 2"], "first_page": 2, "fragment_count": 2},
         {"headings": ["Annexe"], "first_page": None, "fragment_count": 1},
     ]
+    assert await world.call("document_outline", project="demo", document_id=document_id) == {
+        "entries": entries,
+        "total": 3,
+        "next_offset": None,
+    }
+    first = await world.call(
+        "document_outline", project="demo", document_id=document_id, offset=0, limit=2
+    )
+    assert (first["entries"], first["total"], first["next_offset"]) == (entries[:2], 3, 2)
+    rest = await world.call(
+        "document_outline", project="demo", document_id=document_id, offset=2, limit=2
+    )
+    assert (rest["entries"], rest["next_offset"]) == (entries[2:], None)
+    assert "limit: must be between 1 and 500, got 501" in await world.error(
+        "document_outline", project="demo", document_id=document_id, limit=501
+    )
     importing = world.document("cctp.pdf")
-    assert await world.call("document_outline", project="demo", document_id=importing) == []
+    assert await world.call("document_outline", project="demo", document_id=importing) == {
+        "entries": [],
+        "total": 0,
+        "next_offset": None,
+    }
 
 
 async def test_fragments_read_pages_through_the_document(world: McpWorld) -> None:
@@ -239,6 +278,10 @@ async def test_fragments_read_pages_through_the_document(world: McpWorld) -> Non
         "position",
         "headings",
         "pages",
+        "language",
+        "path",
+        "line_start",
+        "line_end",
         "text",
         "truncated",
     }
@@ -322,8 +365,9 @@ async def test_the_ui_still_answers_with_mcp_mounted(world: McpWorld) -> None:
 
 
 async def test_profiles_list(world: McpWorld) -> None:
-    architecture, tender = await world.call("profiles_list")
+    architecture, code_python, tender = await world.call("profiles_list")
     assert architecture["name"] == "architecture"
+    assert code_python["name"] == "code_python"
     assert tender["name"] == "tender"
     assert tender["description"].startswith("French public procurement files")
 
@@ -422,6 +466,10 @@ async def test_fragments_search(world: McpWorld) -> None:
         "position": 0,
         "headings": ["Règlement"],
         "pages": [2],
+        "language": None,
+        "path": None,
+        "line_start": None,
+        "line_end": None,
         "snippet": "Règlement Le [délai] de remise",
     }
     assert {hit["document_id"] for hit in page["hits"]} == {rc, cctp}
@@ -463,6 +511,10 @@ async def test_fragments_get(world: McpWorld) -> None:
         "position": 2,
         "headings": ["Article"],
         "pages": [1],
+        "language": None,
+        "path": None,
+        "line_start": None,
+        "line_end": None,
         "text": "Article\ntext 2",
         "truncated": False,
     }
@@ -1188,3 +1240,131 @@ async def test_graph_query_is_read_only_and_bounded(world: McpWorld) -> None:
     message = await world.error("graph_query", project="demo", query="RETURN 1", language="sql")
     assert message.endswith("language: must be one of cypher, gql, got 'sql'")
     assert table(world, "SELECT COUNT(*) FROM entity") == [(0,)]
+
+
+def code_archive(world: McpWorld) -> tuple[int, list[int]]:
+    """A code archive of three fragments; its id and their fragment ids."""
+    document = world.store.add(DEMO, DocumentFileName("app.zip"), NOW, Importer.CODE)
+    world.store.complete(
+        DEMO,
+        document.id,
+        [
+            Fragment(
+                0,
+                '# file: app/api.py, lines 3-8\n@router.post("/users")\ndef create(): ...',
+                ("app/api.py", "create"),
+                (),
+                (),
+                CodeLocation("python", "app/api.py", 3, 8),
+            ),
+            Fragment(
+                1,
+                "# file: app/models.py, lines 1-4\nclass User(Base): ...",
+                ("app/models.py", "User"),
+                (),
+                (),
+                CodeLocation("python", "app/models.py", 1, 4),
+            ),
+            Fragment(
+                2,
+                "# file: db/schema.sql, lines 1-1\nCREATE TABLE users (id int);",
+                ("db/schema.sql", "CREATE TABLE users"),
+                (),
+                (),
+                CodeLocation("sql", "db/schema.sql", 1, 1),
+            ),
+        ],
+        None,
+        None,
+        ArchiveCounts(3, 0, 12),
+    )
+    stored = world.store.fragments(DEMO, document.id, FragmentFilter(), 0, 10)
+    return document.id, [s.id for s in stored]
+
+
+async def test_a_code_archive_is_read_with_its_files_and_lines(world: McpWorld) -> None:
+    world.project("demo")
+    document_id, ids = code_archive(world)
+
+    [document] = await world.call("documents_list", project="demo")
+    assert {key: document[key] for key in ("importer", "page_count")} == {
+        "importer": "code",
+        "page_count": 0,
+    }
+    assert (document["file_count"], document["error_count"], document["skipped_count"]) == (
+        3,
+        0,
+        12,
+    )
+    outline = await world.call("document_outline", project="demo", document_id=document_id)
+    assert [entry["headings"] for entry in outline["entries"]] == [
+        ["app/api.py", "create"],
+        ["app/models.py", "User"],
+        ["db/schema.sql", "CREATE TABLE users"],
+    ]
+    page = await world.call(
+        "fragments_read", project="demo", document_id=document_id, section="app/models.py"
+    )
+    [fragment] = page["fragments"]
+    assert {key: fragment[key] for key in ("language", "path", "line_start", "line_end")} == {
+        "language": "python",
+        "path": "app/models.py",
+        "line_start": 1,
+        "line_end": 4,
+    }
+    [hit] = (await world.call("fragments_search", project="demo", query="router"))["hits"]
+    assert (hit["fragment_id"], hit["path"], hit["line_start"]) == (ids[0], "app/api.py", 3)
+    [got] = (await world.call("fragments_get", project="demo", fragment_ids=[ids[2]]))["fragments"]
+    assert (got["language"], got["path"], got["line_end"]) == ("sql", "db/schema.sql", 1)
+
+
+async def test_facts_propose_maps_code_with_the_code_python_profile(world: McpWorld) -> None:
+    world.project("demo")
+    _, ids = code_archive(world)
+    entities = [
+        {"key": "ep", "type": "endpoint", "label": "POST /users"},
+        {"key": "fn", "type": "function", "label": "create"},
+        {"key": "user", "type": "data_entity", "label": "User"},
+        {"key": "users", "type": "table", "label": "users"},
+    ]
+    facts = [
+        {"entity": "ep", "attribute": "method", "value": "POST", "fragment_id": ids[0]},
+        {"entity": "ep", "attribute": "route", "value": "/users", "fragment_id": ids[0]},
+        {"entity": "fn", "attribute": "name", "value": "create", "fragment_id": ids[0]},
+        {"entity": "fn", "attribute": "qualified_name", "value": "app.api.create",
+         "fragment_id": ids[0]},
+        {"entity": "fn", "attribute": "kind", "value": "function", "fragment_id": ids[0]},
+        {"entity": "user", "attribute": "name", "value": "User", "fragment_id": ids[1]},
+        {"entity": "user", "attribute": "kind", "value": "orm_model", "fragment_id": ids[1]},
+        {"entity": "users", "attribute": "name", "value": "users", "fragment_id": ids[2]},
+        {"entity": "users", "attribute": "kind", "value": "table", "fragment_id": ids[2]},
+        {"entity": "users", "attribute": "columns", "value": "id int", "fragment_id": ids[2]},
+    ]  # fmt: skip
+    wrong = [{"type": "HANDLED_BY", "source": "fn", "target": "fn", "fragment_id": ids[0]}]
+    message = await world.error(
+        "facts_propose",
+        project="demo",
+        profile="code_python",
+        entities=entities,
+        facts=facts,
+        relations=wrong,
+    )
+    assert "relations[0].source: HANDLED_BY cannot start from 'function'" in message
+
+    relations = [
+        {"type": "HANDLED_BY", "source": "ep", "target": "fn", "fragment_id": ids[0]},
+        {"type": "MAPS_TO", "source": "user", "target": "users", "fragment_id": ids[1]},
+    ]
+    result = await world.call(
+        "facts_propose",
+        project="demo",
+        profile="code_python",
+        entities=entities,
+        facts=facts,
+        relations=relations,
+    )
+    assert set(result["entity_ids"]) == {"ep", "fn", "user", "users"}
+    assert table(world, "SELECT type FROM relation ORDER BY id") == [
+        ("HANDLED_BY",),
+        ("MAPS_TO",),
+    ]

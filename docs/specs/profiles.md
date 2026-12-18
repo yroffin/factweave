@@ -4,12 +4,18 @@ A profile says what an MCP client may write for one kind of document file: the
 vocabularies, the entity types with their attributes, the relation types and the
 checks, and for code which files of an archive are read. `profiles/tender.yaml` (French public tenders, version 5: 17 entity types, 19
 relation types, 11 checks, 13 method rules) and `profiles/architecture.yaml` (IT
-architecture files, version 3: 11 entity types, 30 relation types, 11 checks, 14
+architecture files, version 4: 11 entity types, 30 relation types, 11 checks, 17
 method rules) are loaded. Version 2 of `architecture` adds the links between
 entities: issues and decisions to what they concern (`CONCERNS_*`), people to
 decisions and documents (`CARRIED_BY`, `AUTHORED_BY`, `APPROVED_BY`, `ATTENDED`), and
 `SAME_*_AS` between the entities of two documents describing the same server,
-component, environment, flow or service level. In the three profiles every entity
+component, environment, flow or service level. Version 4 adds the vocabulary
+`decision_action` (decommission, add, upgrade, resize, replace, move, other) and the
+attribute `decision.action`, and three method rules so that the checks can compare:
+a server's `environment` is the environment kind (`PROD` is `production`, `Recette` is
+`test`), its wording in `raw_text`, with `IN_ENVIRONMENT` to the environment of its own
+document; a zone's `allowed_targets` lists zone names as the flow matrix writes them;
+each decision gets its `action` and its effective date as `due_date`. In the three profiles every entity
 type names its icon (see Icons). `profiles/code_python.yaml` (Python
 code bases uploaded as `.zip` archives, version 2: 10 entity types, 25 relation types,
 2 checks, 12 method rules) is loaded too; see Profile code_python. Keys are English; French domain terms appear only as

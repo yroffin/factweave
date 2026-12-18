@@ -7,6 +7,7 @@ database in one pass; each check compares them in Python and returns its finding
 Checks never write.
 """
 
+import ipaddress
 import json
 import logging
 import re
@@ -72,6 +73,8 @@ class _Data:
     facts: list[_Fact]
     relations: list[_Relation]
     imported_documents: int
+    today: date = field(default_factory=date.today)
+    """The run date: end_of_life_os compares with it when a document has no date."""
     _by_entity: dict[int, list[_Fact]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -670,10 +673,592 @@ def _duplicate_route(data: _Data, check: CheckSpec) -> list[AlertFinding]:
     return findings
 
 
+# Shared rules of the architecture checks.
+
+
+def _documents_of(data: _Data, entity: int) -> set[int]:
+    """The imported documents the facts of an entity cite."""
+    return {f.document_id for f in data.facts_of(entity)}
+
+
+def _document_kinds(data: _Data) -> dict[int, set[str]]:
+    """Kinds of each imported document: the `kind` facts of the source_document
+    entities whose facts cite it. A document may have none."""
+    kinds: dict[int, set[str]] = {}
+    for described in data.entities("source_document"):
+        values = {str(f.value) for f in data.facts_of(described, "kind")}
+        for document in _documents_of(data, described):
+            kinds.setdefault(document, set()).update(values)
+    return kinds
+
+
+def _documents_of_kind(data: _Data, kind: str) -> set[int]:
+    return {d for d, kinds in _document_kinds(data).items() if kind in kinds}
+
+
+def _document_dates(data: _Data) -> dict[int, date]:
+    """Date of each imported document: the `date` facts of the source_document entities
+    whose facts cite it; a document with none, or several different dates, has none."""
+    found: dict[int, set[date]] = {}
+    for described in data.entities("source_document"):
+        dates = {d for f in data.facts_of(described, "date") if (d := _day(f)) is not None}
+        for document in _documents_of(data, described):
+            found.setdefault(document, set()).update(dates)
+    return {document: dates.pop() for document, dates in found.items() if len(dates) == 1}
+
+
+def _day(fact: _Fact) -> date | None:
+    if not isinstance(fact.value, str):
+        return None
+    try:
+        return date.fromisoformat(fact.value)
+    except ValueError:
+        return None
+
+
+def _single_day(facts: Sequence[_Fact]) -> tuple[date, list[_Fact]] | None:
+    """The one date the facts give, with the facts giving it; None when they give none
+    or several."""
+    days = {day for f in facts if (day := _day(f)) is not None}
+    if len(days) != 1:
+        return None
+    day = days.pop()
+    return day, [f for f in facts if _day(f) == day]
+
+
+def _hostnames(data: _Data) -> dict[str, list[int]]:
+    """Servers by folded hostname: servers with the same hostname are one machine,
+    whatever the document."""
+    servers: dict[str, list[int]] = {}
+    for server in data.entities("server"):
+        for hostname in dict.fromkeys(
+            _folded(str(f.value)) for f in data.facts_of(server, "hostname")
+        ):
+            servers.setdefault(hostname, []).append(server)
+    return servers
+
+
+def _hostname_of(data: _Data, server: int) -> str:
+    """The hostname as written, for messages; the entity label without one."""
+    facts = data.facts_of(server, "hostname")
+    return str(facts[0].value).strip() if facts else data.label(server)
+
+
+def _folded_hostnames(data: _Data, server: int) -> set[str]:
+    return {_folded(str(f.value)) for f in data.facts_of(server, "hostname")}
+
+
+def _environments_of(data: _Data, server: int) -> list[int]:
+    """The targets of its IN_ENVIRONMENT; else every environment whose kind or name
+    equals its environment value (folded)."""
+    linked = list(
+        dict.fromkeys(r.target_id for r in data.related("IN_ENVIRONMENT") if r.source_id == server)
+    )
+    if linked:
+        return linked
+    values = {_folded(str(f.value)) for f in data.facts_of(server, "environment")}
+    return [
+        environment
+        for environment in data.entities("environment")
+        if values
+        & {
+            _folded(str(f.value))
+            for f in data.facts_of(environment, "kind") + data.facts_of(environment, "name")
+        }
+    ]
+
+
+def _name_of(data: _Data, entity: int, *attributes: str) -> str:
+    """The first value of the first attribute it has; its label otherwise."""
+    for attribute in attributes:
+        facts = data.facts_of(entity, attribute)
+        if facts:
+            return str(facts[0].value).strip()
+    return data.label(entity)
+
+
+_MINUTES = {"minutes": 1, "hours": 60, "days": 60 * 24, "weeks": 60 * 24 * 7}
+
+
+def _measure(fact: _Fact, kind: AttributeKind | None) -> object:
+    """Two values agree when these are equal: durations in minutes (minutes to weeks;
+    months and years only with the same unit), other values as in conflicting_values."""
+    number = _number(fact.value)
+    if kind is AttributeKind.DURATION and number is not None and fact.unit in _MINUTES:
+        return ("minutes", number * _MINUTES[fact.unit])
+    return _comparable(fact.value, fact.unit, kind)
+
+
+def _show_fact(fact: _Fact) -> str:
+    if fact.attribute == "percent_value":
+        return f"{_show(fact.value)} %"
+    return _show(fact.value, fact.unit)
+
+
+def _disagreement(data: _Data, facts: Sequence[_Fact]) -> str | None:
+    """`<value> (<sources>) vs <value> (<sources>)` when the facts, all of one
+    attribute, give more than one value; None when they agree."""
+    if not facts:
+        return None
+    kind = data.kind(facts[0].entity_type, facts[0].attribute)
+    values: dict[object, list[_Fact]] = {}
+    for fact in facts:
+        values.setdefault(_measure(fact, kind), []).append(fact)
+    if len(values) < 2:
+        return None
+    return " vs ".join(f"{_show_fact(group[0])} ({_sources(group)})" for group in values.values())
+
+
+# server_attribute_mismatch
+
+_COMPARED_SERVER_ATTRIBUTES = (
+    "ip",
+    "ram_gb",
+    "vcpu",
+    "os",
+    "os_version",
+    "zone",
+    "environment",
+    "status",
+)
+
+
+def _server_attribute_mismatch(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    findings = []
+    for servers in _hostnames(data).values():
+        if len({d for s in servers for d in _documents_of(data, s)}) < 2:
+            continue
+        hostname = _hostname_of(data, servers[0])
+        for attribute in _COMPARED_SERVER_ATTRIBUTES:
+            facts = sorted(
+                (f for s in servers for f in data.facts_of(s, attribute)), key=lambda f: f.id
+            )
+            parts = _disagreement(data, facts)
+            if parts is not None:
+                findings.append(_finding(check, f"Server {hostname}, {attribute}: {parts}", facts))
+    return findings
+
+
+# server_missing_from_inventory
+
+
+def _server_missing_from_inventory(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    dat, cmdb = _documents_of_kind(data, "DAT"), _documents_of_kind(data, "CMDB_EXTRACT")
+    if not dat or not cmdb:
+        return []
+    findings = []
+    for servers in _hostnames(data).values():
+        documents = {d for s in servers for d in _documents_of(data, s)}
+        for present, absent, missing in ((dat, cmdb, "CMDB extract"), (cmdb, dat, "DAT")):
+            if not documents & present or documents & absent:
+                continue
+            described = [s for s in servers if _documents_of(data, s) & present]
+            facts = [
+                f
+                for s in described
+                for f in data.facts_of(s, "hostname")
+                if f.document_id in present
+            ] or [f for s in described for f in data.facts_of(s) if f.document_id in present]
+            files = ", ".join(dict.fromkeys(f.document_name for f in facts))
+            findings.append(
+                _finding(
+                    check,
+                    f"Server {_hostname_of(data, servers[0])} is in {files} "
+                    f"({_sources(facts)}) but in no {missing}",
+                    facts,
+                )
+            )
+    return findings
+
+
+# stated_count_mismatch
+
+
+def _stated_count_mismatch(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    servers = data.entities("server")
+    environments = {s: _environments_of(data, s) for s in servers}
+    findings = []
+    for environment in data.entities("environment"):
+        for stated in data.facts_of(environment, "server_count"):
+            count = _number(stated.value)
+            if count is None:
+                continue
+            members = [
+                s
+                for s in servers
+                if environment in environments[s] and stated.document_id in _documents_of(data, s)
+            ]
+            hostname_facts = [
+                f
+                for s in members
+                for f in data.facts_of(s, "hostname")
+                if f.document_id == stated.document_id
+            ]
+            hostnames = {_folded(str(f.value)): str(f.value).strip() for f in hostname_facts}
+            if not hostnames or len(hostnames) == count:
+                continue
+            listed = ", ".join(hostnames[h] for h in sorted(hostnames))
+            findings.append(
+                _finding(
+                    check,
+                    f"Environment {_name_of(data, environment, 'name')} states "
+                    f"{_show(stated.value)} servers ({stated.source}) but "
+                    f"{stated.document_name} describes {len(hostnames)}: {listed}",
+                    [stated, *hostname_facts],
+                )
+            )
+    return findings
+
+
+# ip_outside_environment_range
+
+
+def _network(fact: _Fact) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    try:
+        return ipaddress.ip_network(str(fact.value).strip(), strict=False)
+    except ValueError:
+        return None
+
+
+def _ip_outside_environment_range(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    findings = []
+    for server in data.entities("server"):
+        ranges = [
+            (environment, fact, network)
+            for environment in _environments_of(data, server)
+            for fact in data.facts_of(environment, "network_range")
+            if (network := _network(fact)) is not None
+        ]
+        if not ranges:
+            continue
+        for ip_fact in data.facts_of(server, "ip"):
+            try:
+                ip = ipaddress.ip_address(str(ip_fact.value).strip())
+            except ValueError:
+                continue
+            if any(ip in network for _, _, network in ranges):
+                continue
+            outside: dict[str, list[_Fact]] = {}
+            for environment, fact, _ in ranges:
+                name = f"{_name_of(data, environment, 'name')} {str(fact.value).strip()}"
+                outside.setdefault(name, []).append(fact)
+            parts = " or ".join(f"{name} ({_sources(facts)})" for name, facts in outside.items())
+            findings.append(
+                _finding(
+                    check,
+                    f"Server {_hostname_of(data, server)} has ip {_show(ip_fact.value)} "
+                    f"({ip_fact.source}), outside {parts}",
+                    [ip_fact, *(fact for _, fact, _ in ranges)],
+                )
+            )
+    return findings
+
+
+# flow_breaks_zone_rule
+
+
+def _flow_name(data: _Data, flow: int) -> str:
+    return _name_of(data, flow, "flow_id", "description")
+
+
+def _flow_breaks_zone_rule(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    zones: dict[str, list[int]] = {}
+    for zone in data.entities("network_zone"):
+        for name in {_folded(str(f.value)) for f in data.facts_of(zone, "name")}:
+            zones.setdefault(name, []).append(zone)
+    findings = []
+    for flow in data.entities("flow"):
+        sources, targets = data.facts_of(flow, "source_zone"), data.facts_of(flow, "target_zone")
+        if not sources or not targets:
+            continue
+        source, target = sources[0], targets[0]
+        if _folded(str(source.value)) == _folded(str(target.value)):
+            continue
+        rules: dict[tuple[str, ...], list[_Fact]] = {}
+        for zone in zones.get(_folded(str(source.value)), []):
+            for rule in data.facts_of(zone, "allowed_targets"):
+                if isinstance(rule.value, list):
+                    allowed = tuple(_folded(str(item)) for item in rule.value)
+                    rules.setdefault(allowed, []).append(rule)
+        for allowed, rule_facts in rules.items():
+            if _folded(str(target.value)) in allowed:
+                continue
+            findings.append(
+                _finding(
+                    check,
+                    f"Flow {_flow_name(data, flow)} goes from {str(source.value).strip()} to "
+                    f"{str(target.value).strip()} ({_sources([source, target])}); "
+                    f"{_name_of(data, rule_facts[0].entity_id, 'name')} may only reach "
+                    f"{_show(rule_facts[0].value)} ({_sources(rule_facts)})",
+                    [source, target, *rule_facts],
+                )
+            )
+    return findings
+
+
+# unencrypted_flow
+
+_INACTIVE_FLOW = frozenset({"planned", "closed"})
+
+
+def _unencrypted_flow(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    findings = []
+    for flow in data.entities("flow"):
+        unencrypted = [f for f in data.facts_of(flow, "encrypted") if f.value is False]
+        statuses = {str(f.value) for f in data.facts_of(flow, "status")}
+        if not unencrypted or (statuses and statuses <= _INACTIVE_FLOW):
+            continue
+        findings.append(
+            _finding(
+                check,
+                f"Flow {_flow_name(data, flow)} is not encrypted ({_sources(unencrypted)})",
+                unencrypted,
+            )
+        )
+    return findings
+
+
+# flow_without_matrix_entry
+
+
+def _flow_targets(data: _Data, flow: int) -> tuple[set[str], list[str]]:
+    """(folded targets, targets as written) of a flow: hostnames of its CONNECTS_TO
+    servers and its target_name values."""
+    servers = [r.target_id for r in data.related("CONNECTS_TO") if r.source_id == flow]
+    written = [_hostname_of(data, s) for s in servers]
+    folded = {h for s in servers for h in _folded_hostnames(data, s)}
+    for fact in data.facts_of(flow, "target_name"):
+        written.append(str(fact.value).strip())
+        folded.add(_folded(str(fact.value)))
+    return folded, list(dict.fromkeys(written))
+
+
+def _flow_ports(data: _Data, flow: int) -> set[float]:
+    return {n for f in data.facts_of(flow, "port") if (n := _number(f.value)) is not None}
+
+
+def _flow_without_matrix_entry(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    matrices, dat = _documents_of_kind(data, "FLOW_MATRIX"), _documents_of_kind(data, "DAT")
+    if not matrices:
+        return []
+    flows = data.entities("flow")
+    in_matrix = [f for f in flows if _documents_of(data, f) & matrices]
+    linked = {frozenset((r.source_id, r.target_id)) for r in data.related("SAME_FLOW_AS")}
+    findings = []
+    for flow in flows:
+        if flow in in_matrix or not _documents_of(data, flow) & dat:
+            continue
+        targets, written = _flow_targets(data, flow)
+        ports = _flow_ports(data, flow)
+
+        def matches(
+            entry: int, flow: int = flow, targets: set[str] = targets, ports: set[float] = ports
+        ) -> bool:
+            if frozenset((flow, entry)) in linked:
+                return True
+            if not ports & _flow_ports(data, entry):
+                return False
+            return not targets or bool(targets & _flow_targets(data, entry)[0])
+
+        if any(matches(entry) for entry in in_matrix):
+            continue
+        cited = [
+            f
+            for attribute in ("description", "target_name", "port")
+            for f in data.facts_of(flow, attribute)
+        ] or data.facts_of(flow)
+        where = ":".join(
+            part
+            for part in (
+                ", ".join(written),
+                ", ".join(_show_number(p) for p in sorted(ports)),
+            )
+            if part
+        )
+        location = ", ".join(part for part in (where, _sources(cited)) if part)
+        findings.append(
+            _finding(
+                check,
+                f"Flow {_name_of(data, flow, 'description')} ({location}) "
+                "has no entry in the flow matrix",
+                cited,
+            )
+        )
+    return findings
+
+
+# service_level_mismatch
+
+
+def _service_level_groups(data: _Data) -> list[list[int]]:
+    """Service levels linked by SAME_SERVICE_LEVEL_AS (both directions, transitive),
+    and for each kind all of them when every document having that kind has exactly
+    one service level of it."""
+    levels = data.entities("service_level")
+    parent = {level: level for level in levels}
+
+    def root(level: int) -> int:
+        while parent[level] != level:
+            level = parent[level]
+        return level
+
+    def join(one: int, other: int) -> None:
+        first, second = sorted((root(one), root(other)))
+        parent[second] = first
+
+    for relation in data.related("SAME_SERVICE_LEVEL_AS"):
+        if relation.source_id in parent and relation.target_id in parent:
+            join(relation.source_id, relation.target_id)
+    kinds: dict[str, list[int]] = {}
+    for level in levels:
+        for kind in dict.fromkeys(str(f.value) for f in data.facts_of(level, "kind")):
+            kinds.setdefault(kind, []).append(level)
+    for members in kinds.values():
+        per_document: dict[int, int] = {}
+        for level in members:
+            for document in _documents_of(data, level):
+                per_document[document] = per_document.get(document, 0) + 1
+        if all(count == 1 for count in per_document.values()):
+            for level in members[1:]:
+                join(members[0], level)
+    groups: dict[int, list[int]] = {}
+    for level in levels:
+        groups.setdefault(root(level), []).append(level)
+    return [members for members in groups.values() if len(members) > 1]
+
+
+def _service_level_mismatch(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    findings = []
+    for members in _service_level_groups(data):
+        kind = _name_of(data, members[0], "kind")
+        for attribute in ("percent_value", "duration_value"):
+            facts = sorted(
+                (f for level in members for f in data.facts_of(level, attribute)),
+                key=lambda f: f.id,
+            )
+            parts = _disagreement(data, facts)
+            if parts is not None:
+                findings.append(_finding(check, f"Service level {kind}: {parts}", facts))
+    return findings
+
+
+# decommissioned_still_in_service
+
+
+def _decommissioned_still_in_service(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    dates = _document_dates(data)
+    servers = _hostnames(data)
+    findings = []
+    for decision in data.entities("decision"):
+        actions = [f for f in data.facts_of(decision, "action") if f.value == "decommission"]
+        effective = _single_day(data.facts_of(decision, "due_date")) or _single_day(
+            data.facts_of(decision, "decided_on")
+        )
+        if not actions or effective is None:
+            continue
+        day, date_facts = effective
+        code = _name_of(data, decision, "code")
+        concerned = [
+            r.target_id for r in data.related("CONCERNS_SERVER") if r.source_id == decision
+        ]
+        hostnames = list(dict.fromkeys(h for s in concerned for h in _folded_hostnames(data, s)))
+        for hostname in hostnames:
+            machines = servers.get(hostname, [])
+            written = _hostname_of(data, machines[0]) if machines else hostname
+            later: list[tuple[int, _Fact, str]] = [
+                (server, fact, "it in service")
+                for server in machines
+                for fact in data.facts_of(server, "status")
+                if fact.value == "in_service"
+            ]
+            later += [
+                (flow, fact, f"flow {_flow_name(data, flow)} active")
+                for flow in data.entities("flow")
+                if any(
+                    r.source_id == flow and r.target_id in machines
+                    for r in data.relations
+                    if r.type in ("CONNECTS_FROM", "CONNECTS_TO")
+                )
+                for fact in data.facts_of(flow, "status")
+                if fact.value == "active"
+            ]
+            reported: set[int] = set()
+            for entity, fact, what in later:
+                shown = dates.get(fact.document_id)
+                if entity in reported or shown is None or shown <= day:
+                    continue
+                reported.add(entity)
+                findings.append(
+                    _finding(
+                        check,
+                        f"Decision {code} decommissions {written} on {day.isoformat()} "
+                        f"({_sources(date_facts)}), but {fact.document_name} of "
+                        f"{shown.isoformat()} still shows {what} ({fact.source})",
+                        [*actions, *date_facts, fact],
+                        entity_ids=concerned,
+                    )
+                )
+    return findings
+
+
+# end_of_life_os
+
+_END_OF_LIFE_OS: tuple[tuple[str, date], ...] = (
+    # (pattern on `os os_version` folded, end of life), from endoflife.date.
+    (r"\bcentos (linux )?7\b", date(2024, 6, 30)),
+    (r"\bcentos (linux )?8\b", date(2021, 12, 31)),
+    (r"\bcentos stream 8\b", date(2024, 5, 31)),
+    (r"\b(rhel|red hat enterprise linux)( server)? 6\b", date(2020, 11, 30)),
+    (r"\b(rhel|red hat enterprise linux)( server)? 7\b", date(2024, 6, 30)),
+    (r"\bwindows server 2008\b", date(2020, 1, 14)),
+    (r"\bwindows server 2012\b", date(2023, 10, 10)),
+    (r"\bdebian( gnu/linux)? 9\b", date(2022, 6, 30)),
+    (r"\bdebian( gnu/linux)? 10\b", date(2024, 6, 30)),
+    (r"\bdebian( gnu/linux)? 11\b", date(2026, 8, 31)),
+    (r"\bubuntu( server)? 16\.04\b", date(2021, 4, 30)),
+    (r"\bubuntu( server)? 18\.04\b", date(2023, 5, 31)),
+    (r"\bubuntu( server)? 20\.04\b", date(2025, 5, 31)),
+)
+
+
+def _end_of_life(system: str) -> date | None:
+    for pattern, end in _END_OF_LIFE_OS:
+        if re.search(pattern, system):
+            return end
+    return None
+
+
+def _end_of_life_os(data: _Data, check: CheckSpec) -> list[AlertFinding]:
+    dates = _document_dates(data)
+    findings = []
+    for server in data.entities("server"):
+        versions: list[_Fact | None] = [*data.facts_of(server, "os_version")] or [None]
+        for os_fact in data.facts_of(server, "os"):
+            for version in versions:
+                written = " ".join(
+                    str(f.value).strip() for f in (os_fact, version) if f is not None
+                )
+                end = _end_of_life(_folded(written))
+                on = dates.get(os_fact.document_id, data.today)
+                if end is None or end > on:
+                    continue
+                cited = [f for f in (os_fact, version) if f is not None]
+                findings.append(
+                    _finding(
+                        check,
+                        f"Server {_hostname_of(data, server)} runs {written}, end of life "
+                        f"since {end.isoformat()} ({_sources(cited)})",
+                        cited,
+                    )
+                )
+    return findings
+
+
 type CheckFunction = Callable[[_Data, CheckSpec], list[AlertFinding]]
 
 TENDER: frozenset[str] = frozenset({"tender"})
 CODE_PYTHON: frozenset[str] = frozenset({"code_python"})
+ARCHITECTURE: frozenset[str] = frozenset({"architecture"})
 
 
 @dataclass(frozen=True)
@@ -701,6 +1286,22 @@ IMPLEMENTATIONS: tuple[CheckImplementation, ...] = (
     CheckImplementation("deadline_order", _deadline_order, TENDER),
     CheckImplementation("endpoint_without_handler", _endpoint_without_handler, CODE_PYTHON),
     CheckImplementation("duplicate_route", _duplicate_route, CODE_PYTHON),
+    CheckImplementation("server_attribute_mismatch", _server_attribute_mismatch, ARCHITECTURE),
+    CheckImplementation(
+        "server_missing_from_inventory", _server_missing_from_inventory, ARCHITECTURE
+    ),
+    CheckImplementation("stated_count_mismatch", _stated_count_mismatch, ARCHITECTURE),
+    CheckImplementation(
+        "ip_outside_environment_range", _ip_outside_environment_range, ARCHITECTURE
+    ),
+    CheckImplementation("flow_breaks_zone_rule", _flow_breaks_zone_rule, ARCHITECTURE),
+    CheckImplementation("unencrypted_flow", _unencrypted_flow, ARCHITECTURE),
+    CheckImplementation("flow_without_matrix_entry", _flow_without_matrix_entry, ARCHITECTURE),
+    CheckImplementation("service_level_mismatch", _service_level_mismatch, ARCHITECTURE),
+    CheckImplementation(
+        "decommissioned_still_in_service", _decommissioned_still_in_service, ARCHITECTURE
+    ),
+    CheckImplementation("end_of_life_os", _end_of_life_os, ARCHITECTURE),
 )
 
 

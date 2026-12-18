@@ -467,6 +467,11 @@ def test_tax_basis_mismatch(project: Project) -> None:
     )
 
 
+def test_every_check_of_the_architecture_profile_is_implemented(tmp_path: Path) -> None:
+    checks = {check.id for check in YamlProfileRepository(PROFILES).get("architecture").checks}
+    assert SqliteCheckRunner(tmp_path).implemented("architecture") == checks
+
+
 def test_every_implemented_check_is_in_the_tender_profile(tmp_path: Path) -> None:
     checks = {check.id for check in YamlProfileRepository(PROFILES).get("tender").checks}
     implemented = SqliteCheckRunner(tmp_path).implemented("tender")
@@ -484,8 +489,7 @@ def test_unimplemented_checks_are_logged_at_startup_per_profile(
         "Check tender.required_document_without_listing has no implementation: checks_run skips it",
         "Check tender.unresolved_reference has no implementation: checks_run skips it",
     ]
-    architecture = [m for m in messages if m.startswith("Check architecture.")]
-    assert len(architecture) == 10
+    assert not any(m.startswith("Check architecture.") for m in messages)
     assert not any("conflicting_values" in m for m in messages)
 
 
@@ -511,7 +515,8 @@ checks:
 def test_tender_checks_serve_tender_and_conflicting_values_every_profile(tmp_path: Path) -> None:
     runner = SqliteCheckRunner(tmp_path)
     assert "single_source" in runner.implemented("tender")
-    assert runner.implemented("architecture") == {"conflicting_values"}
+    assert "single_source" not in runner.implemented("architecture")
+    assert "server_attribute_mismatch" not in runner.implemented("tender")
     assert runner.implemented("other") == {"conflicting_values"}
 
 

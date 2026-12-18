@@ -22,7 +22,8 @@ pytestmark = pytest.mark.anyio
 
 MakeUi = Callable[..., UiWorld]
 ODYSSEE = ProjectName("odyssee")
-ARCHITECTURE_UNIMPLEMENTED = (
+ARCHITECTURE_CHECKS = (
+    "conflicting_values",
     "server_attribute_mismatch",
     "server_missing_from_inventory",
     "stated_count_mismatch",
@@ -58,8 +59,8 @@ async def test_a_project_without_profile_chooses_it_on_its_page(make_ui: MakeUi)
         assert profile_select(user).enabled
         profile_select(user).value = "architecture"
         await user.should_see("Profile architecture chosen")
-        await user.should_see("architecture v3", marker="project-profile")
-    assert world.facts.bound_profile(ProjectName("old")) == ProfileBinding("architecture", 3)
+        await user.should_see("architecture v4", marker="project-profile")
+    assert world.facts.bound_profile(ProjectName("old")) == ProfileBinding("architecture", 4)
 
 
 async def test_a_project_without_entity_may_change_its_profile(make_ui: MakeUi) -> None:
@@ -72,8 +73,8 @@ async def test_a_project_without_entity_may_change_its_profile(make_ui: MakeUi) 
         assert profile_select(user).value == "tender"
         assert profile_select(user).enabled
         profile_select(user).value = "architecture"
-        await user.should_see("architecture v3", marker="project-profile")
-    assert world.facts.bound_profile(ODYSSEE) == ProfileBinding("architecture", 3)
+        await user.should_see("architecture v4", marker="project-profile")
+    assert world.facts.bound_profile(ODYSSEE) == ProfileBinding("architecture", 4)
 
 
 async def test_a_project_with_entities_cannot_change_its_profile(make_ui: MakeUi) -> None:
@@ -105,10 +106,10 @@ async def test_a_write_binds_a_v1_project_to_the_loaded_version(make_ui: MakeUi)
             facts=(ProposedFactLine(EntityRef(key="web"), "name", "Frontal web", fragments[0]),),
         ),
     )
-    assert world.facts.bound_profile(DEMO) == ProfileBinding("architecture", 3)
+    assert world.facts.bound_profile(DEMO) == ProfileBinding("architecture", 4)
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/projects/demo")
-        await user.should_see("architecture v3", marker="project-profile")
+        await user.should_see("architecture v4", marker="project-profile")
 
 
 @pytest.mark.parametrize(
@@ -130,14 +131,13 @@ async def test_the_profile_view_lists_types_and_marks_the_implemented_checks(
     world = make_ui()
     async with user_simulation(root=world.shell.render) as user:
         await user.open("/profiles/architecture")
-        await user.should_see("architecture v3", marker="profile-title")
+        await user.should_see("architecture v4", marker="profile-title")
         await user.should_see("11 entity types")
         await user.should_see("30 relation types")
         assert len(user.find(marker="profile-entity-type").elements) == 11
-        await user.should_see(marker="check-implemented-conflicting_values")
-        for check_id in ARCHITECTURE_UNIMPLEMENTED:
-            await user.should_see(marker=f"check-not-implemented-{check_id}")
-            await user.should_not_see(marker=f"check-implemented-{check_id}")
+        for check_id in ARCHITECTURE_CHECKS:
+            await user.should_see(marker=f"check-implemented-{check_id}")
+            await user.should_not_see(marker=f"check-not-implemented-{check_id}")
 
 
 async def test_the_profile_view_of_an_unknown_profile(make_ui: MakeUi) -> None:

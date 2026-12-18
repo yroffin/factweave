@@ -426,7 +426,7 @@ async def test_profile_read_of_a_project(world: McpWorld) -> None:
     world.project("odyssee")
     world.bind("odyssee", "architecture", 1)
     profile = await world.call("profile_read", project="odyssee")
-    assert (profile["name"], profile["version"]) == ("architecture", 3)  # the loaded one
+    assert (profile["name"], profile["version"]) == ("architecture", 4)  # the loaded one
     assert len(profile["entity_types"]) == 11
     assert len(profile["relation_types"]) == 30
     relations = {r["name"]: r for r in profile["relation_types"]}
@@ -1014,8 +1014,8 @@ async def test_facts_propose_without_profile_uses_the_project_profile(world: Mcp
     assert "Project demo uses profile architecture" in refused
     result = await world.call("facts_propose", project="demo", **conflicting_component(ids))
     assert set(result["entity_ids"]) == {"web"}
-    # Bound to v1, the project is bound to the loaded v3 by its write.
-    assert table(world, "SELECT name, version FROM project_profile") == [("architecture", 3)]
+    # Bound to v1, the project is bound to the loaded v4 by its write.
+    assert table(world, "SELECT name, version FROM project_profile") == [("architecture", 4)]
 
 
 def architecture_links(ids: list[int]) -> dict[str, Any]:
@@ -1099,8 +1099,8 @@ async def test_checks_run_runs_the_checks_of_the_project_profile_only(world: Mcp
     world.bind("demo", "architecture", 1)
     await world.call("facts_propose", project="demo", **conflicting_component(ids))
     result = await world.call("checks_run", project="demo")
-    assert result["checks"] == ["conflicting_values"]
-    assert result["skipped"] == [
+    assert result["checks"] == [
+        "conflicting_values",
         "server_attribute_mismatch",
         "server_missing_from_inventory",
         "stated_count_mismatch",
@@ -1112,6 +1112,7 @@ async def test_checks_run_runs_the_checks_of_the_project_profile_only(world: Mcp
         "decommissioned_still_in_service",
         "end_of_life_os",
     ]
+    assert result["skipped"] == []
     [alert] = result["alerts"]
     assert alert["check_id"] == "conflicting_values"
     assert alert["message"] == (

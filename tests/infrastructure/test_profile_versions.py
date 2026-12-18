@@ -18,13 +18,13 @@ PROFILES = YamlProfileRepository(ROOT / "profiles")
 
 def test_architecture_holds_the_links_between_entities() -> None:
     architecture = PROFILES.get("architecture")
-    assert architecture.version == 3
+    assert architecture.version == 4
     assert (
         len(architecture.entity_types),
         len(architecture.relation_types),
         len(architecture.checks),
         len(architecture.method),
-    ) == (11, 30, 11, 14)
+    ) == (11, 30, 11, 17)
     assert architecture.relation_type("CONCERNS_SERVER") == RelationType(
         "CONCERNS_SERVER", ("decision", "issue"), "server"
     )
@@ -34,6 +34,26 @@ def test_architecture_holds_the_links_between_entities() -> None:
     assert architecture.relation_type("ATTENDED") == RelationType(
         "ATTENDED", ("person",), "source_document"
     )
+
+
+def test_architecture_decisions_say_what_they_do() -> None:
+    architecture = PROFILES.get("architecture")
+    vocabulary = architecture.vocabulary("decision_action")
+    assert vocabulary is not None
+    assert vocabulary.values == (
+        "decommission",
+        "add",
+        "upgrade",
+        "resize",
+        "replace",
+        "move",
+        "other",
+    )
+    decision = architecture.entity_type("decision")
+    assert decision is not None
+    action = decision.attribute("action")
+    assert action is not None
+    assert action.vocab == "decision_action"
 
 
 def test_tender_counts() -> None:
@@ -51,6 +71,7 @@ def test_tender_counts() -> None:
     [
         ("architecture", "architecture-v1.yaml"),
         ("architecture", "architecture-v2.yaml"),
+        ("architecture", "architecture-v3.yaml"),
         ("tender", "tender-v4.yaml"),
         ("code_python", "code_python-v1.yaml"),
     ],

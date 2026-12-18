@@ -6,8 +6,11 @@
 # documents describing the same thing (docs/changes 0009). It only adds to version 1.
 # Version 3 gives each entity type the icon the Graph page draws it with (docs/changes
 # 0013).
+# Version 4 says what a decision does to what it concerns (action), and how to write a
+# server's environment and a zone's allowed targets so that the checks can compare them
+# (docs/changes 0015). It only adds to version 3.
 profile: architecture
-version: 3
+version: 4
 description: >
   IT architecture files of one application: technical architecture document (DAT),
   server inventory (CMDB), network flow matrix, steering committee minutes, hosting
@@ -27,6 +30,9 @@ method:
   - Link each issue to every entity it is about (CONCERNS_SERVER, CONCERNS_FLOW, CONCERNS_SERVICE_LEVEL, CONCERNS_DECISION, CONCERNS_DOCUMENT...), each relation citing a fragment of its evidence. HAS_ISSUE alone is not enough.
   - "Link people through relations as well as attributes: CARRIED_BY for the owner of a decision, AUTHORED_BY and APPROVED_BY for a document's author and approver, ATTENDED for the attendees of minutes. When the owner is a team or a department (not a person), keep only the owner attribute."
   - "Link two entities describing the same thing in two documents with SAME_*_AS: two servers with the same hostname; two components with the same name and technology; two environments of the same kind; two flows with the same target and port; two service levels of the same kind measuring the same thing (full backups and transaction-log backups are two things). Never within one document, and never when the documents leave a doubt."
+  - "A server's environment attribute is the kind of its environment, from the environment_kind vocabulary (PROD and Production are production, PREPROD is preproduction, Recette is test); the document's wording goes in raw_text. Link the server to the environment entity of its own document with IN_ENVIRONMENT when that document describes the environment."
+  - "A zone's allowed_targets lists zone names exactly as the flow matrix writes them in its zone columns (APP, DATA, INFRA, MIDDLEWARE, EXT for the Internet). Leave allowed_targets out when the rule cannot be written as such a list."
+  - "Give each decision its action (decommission, add, upgrade, resize, replace, move, other) and the date it takes effect as due_date; link it with CONCERNS_SERVER, CONCERNS_FLOW... to each thing it changes."
   - A SAME_*_AS relation goes from the entity of the later document to the entity of the earlier one (dates of their source_document), one relation per pair, citing the fragment of its source entity that names it (hostname, flow id, kind).
 
 vocabularies:
@@ -35,6 +41,7 @@ vocabularies:
   server_status: [in_service, planned, decommissioned, unknown]
   flow_status: [active, planned, closed, unknown]
   decision_status: [decided, done, open, cancelled]
+  decision_action: [decommission, add, upgrade, resize, replace, move, other]
   person_role: [product_owner, architect, security_officer, operations_manager, sponsor, other]
   service_level_kind: [availability, rto, rpo, backup_retention, backup_frequency, incident_response, other]
   duration_unit: [minutes, hours, days, weeks, months, years]
@@ -142,6 +149,7 @@ entity_types:
       due_date: {type: date}
       decided_on: {type: date}
       status: {type: enum, vocab: decision_status}
+      action: {type: enum, vocab: decision_action}   # version 4
 
   person:
     icon: person
